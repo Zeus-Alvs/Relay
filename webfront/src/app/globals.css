@@ -86,11 +86,8 @@ img {
 }
 
 /* ---------- Typography Utilities ---------- */
-.gradient-text {
-  background: linear-gradient(135deg, var(--text-primary) 0%, var(--accent-light) 50%, var(--accent) 100%);
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
-  background-clip: text;
+.solid-text {
+  color: var(--accent);
 }
 
 .section-badge {
@@ -136,24 +133,7 @@ section {
   position: relative;
 }
 
-/* ---------- Scroll Reveal ---------- */
-.reveal {
-  opacity: 0;
-  transform: translateY(40px);
-  transition: opacity 0.7s cubic-bezier(0.4, 0, 0.2, 1),
-              transform 0.7s cubic-bezier(0.4, 0, 0.2, 1);
-}
-
-.reveal.visible {
-  opacity: 1;
-  transform: translateY(0);
-}
-
-.reveal-delay-1 { transition-delay: 0.1s; }
-.reveal-delay-2 { transition-delay: 0.2s; }
-.reveal-delay-3 { transition-delay: 0.3s; }
-.reveal-delay-4 { transition-delay: 0.4s; }
-.reveal-delay-5 { transition-delay: 0.5s; }
+/* ---------- Scroll Reveal (Removed) ---------- */
 
 /* ============================================
    NAVBAR
@@ -205,10 +185,7 @@ section {
 }
 
 .navbar-logo span {
-  background: linear-gradient(135deg, var(--text-primary), var(--accent-light));
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
-  background-clip: text;
+  color: var(--text-primary);
 }
 
 .navbar-links {
@@ -283,44 +260,13 @@ section {
   padding-top: 64px;
 }
 
-/* Animated mesh gradient background */
+/* Hero background — solid dark */
 .hero-bg {
   position: absolute;
   inset: 0;
   z-index: 0;
   overflow: hidden;
-}
-
-.hero-bg::before {
-  content: '';
-  position: absolute;
-  top: -50%;
-  left: -50%;
-  width: 200%;
-  height: 200%;
-  background: 
-    radial-gradient(ellipse 600px 500px at 20% 30%, rgba(59, 130, 246, 0.08) 0%, transparent 70%),
-    radial-gradient(ellipse 500px 400px at 75% 60%, rgba(99, 102, 241, 0.06) 0%, transparent 70%),
-    radial-gradient(ellipse 400px 300px at 50% 80%, rgba(59, 130, 246, 0.04) 0%, transparent 70%);
-  animation: meshFloat 20s ease-in-out infinite;
-}
-
-.hero-bg::after {
-  content: '';
-  position: absolute;
-  bottom: 0;
-  left: 0;
-  right: 0;
-  height: 200px;
-  background: linear-gradient(to top, var(--bg-primary), transparent);
-  z-index: 1;
-}
-
-@keyframes meshFloat {
-  0%, 100% { transform: translate(0, 0) rotate(0deg); }
-  25% { transform: translate(-2%, 1%) rotate(0.5deg); }
-  50% { transform: translate(1%, -1%) rotate(-0.3deg); }
-  75% { transform: translate(-1%, 2%) rotate(0.2deg); }
+  background: var(--bg-primary);
 }
 
 /* Grid pattern overlay */
@@ -331,8 +277,7 @@ section {
     linear-gradient(rgba(255,255,255,0.02) 1px, transparent 1px),
     linear-gradient(90deg, rgba(255,255,255,0.02) 1px, transparent 1px);
   background-size: 60px 60px;
-  mask-image: radial-gradient(ellipse 80% 60% at 50% 40%, black 20%, transparent 80%);
-  -webkit-mask-image: radial-gradient(ellipse 80% 60% at 50% 40%, black 20%, transparent 80%);
+  opacity: 0.5;
 }
 
 /* Floating particles */
@@ -374,33 +319,7 @@ section {
   padding: 0 24px;
 }
 
-.hero-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 18px;
-  border-radius: 100px;
-  background: var(--bg-glass);
-  border: 1px solid var(--border);
-  color: var(--text-secondary);
-  font-size: 0.85rem;
-  font-weight: 500;
-  margin-bottom: 32px;
-  backdrop-filter: blur(10px);
-}
 
-.hero-badge .dot {
-  width: 6px;
-  height: 6px;
-  background: var(--green);
-  border-radius: 50%;
-  animation: pulse 2s ease-in-out infinite;
-}
-
-@keyframes pulse {
-  0%, 100% { opacity: 1; box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.4); }
-  50% { opacity: 0.8; box-shadow: 0 0 0 6px rgba(34, 197, 94, 0); }
-}
 
 .hero h1 {
   font-size: clamp(2.5rem, 6vw, 4.5rem);
@@ -411,10 +330,7 @@ section {
 }
 
 .hero h1 .highlight {
-  background: linear-gradient(135deg, var(--accent-light), var(--accent), #818cf8);
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
-  background-clip: text;
+  color: inherit;
 }
 
 .hero-description {
@@ -476,7 +392,7 @@ section {
 }
 
 .btn-download {
-  background: linear-gradient(135deg, var(--accent), var(--accent-dark));
+  background: var(--accent);
   color: white;
   padding: 18px 48px;
   font-size: 1.1rem;
@@ -559,9 +475,11 @@ section {
 }
 
 .step-icon {
-  font-size: 2rem;
-  margin-bottom: 16px;
+  width: 32px;
+  height: 32px;
+  margin: 0 auto 16px;
   display: block;
+  color: var(--accent-light);
 }
 
 /* ============================================
@@ -595,7 +513,7 @@ section {
   left: 0;
   right: 0;
   height: 1px;
-  background: linear-gradient(90deg, transparent, var(--accent-glow-strong), transparent);
+  background: var(--accent-glow-strong);
   opacity: 0;
   transition: var(--transition-smooth);
 }
@@ -612,9 +530,11 @@ section {
 }
 
 .feature-icon {
-  font-size: 2rem;
+  width: 28px;
+  height: 28px;
   margin-bottom: 16px;
   display: block;
+  color: var(--accent-light);
 }
 
 .feature-card h3 {
@@ -645,7 +565,7 @@ section {
   position: relative;
 }
 
-/* Glow orb behind the download card */
+/* Subtle glow behind the download card */
 .download-glow {
   position: absolute;
   top: 50%;
@@ -653,7 +573,7 @@ section {
   transform: translate(-50%, -50%);
   width: 500px;
   height: 500px;
-  background: radial-gradient(circle, var(--accent-glow-strong) 0%, transparent 70%);
+  background: var(--accent-glow);
   border-radius: 50%;
   pointer-events: none;
   z-index: 0;
@@ -783,7 +703,10 @@ section {
 }
 
 .accordion-trigger-icon {
-  font-size: 1.3rem;
+  width: 20px;
+  height: 20px;
+  color: var(--accent-light);
+  flex-shrink: 0;
 }
 
 .accordion-chevron {
@@ -824,15 +747,7 @@ section {
   margin-bottom: 12px;
 }
 
-.accordion-body-inner .placeholder-note {
-  padding: 16px 20px;
-  border-radius: var(--radius-sm);
-  background: rgba(245, 158, 11, 0.06);
-  border: 1px solid rgba(245, 158, 11, 0.15);
-  color: var(--orange);
-  font-size: 0.85rem;
-  font-style: italic;
-}
+
 
 /* ============================================
    FOOTER

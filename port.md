@@ -1,3 +1,6 @@
+---
+etiqueta: "Python • Next.js"
+---
 Orquestrador descentralizado em Python que elimina a necessidade de hospedagem paga, criando uma rede P2P cooperativa para servidores multiplayer.
 
 **Engenharia & Arquitetura:**

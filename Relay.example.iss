@@ -18,7 +18,8 @@ UninstallDisplayIcon={app}\relay_ico.ico
 ; Garante que as pastas vitais são criadas mesmo que estejam vazias
 Name: "{app}\config"
 Name: "{app}\ambiente_teste"
-Name: "{app}\dependencias\versoes"
+Name: "{app}\perfis"
+Name: "{app}\dependencias\motores"
 
 [Files]
 ; Copia o executável principal gerado pelo PyInstaller
@@ -30,8 +31,8 @@ Source: ".\src\relay_ico.png"; DestDir: "{app}"; Flags: ignoreversion
 ; BLINDAGEM: Copia a pasta config, mas exclui credenciais locais e sessões ativas!
 Source: ".\config\*"; DestDir: "{app}\config"; Excludes: "session.json, rclone*.conf, .env"; Flags: ignoreversion recursesubdirs createallsubdirs
 
-; Copia as dependências externas (Tailscale, Motores, etc)
-Source: ".\dependencias\*"; DestDir: "{app}\dependencias"; Flags: ignoreversion recursesubdirs createallsubdirs
+; Copia as dependências externas (Tailscale, Rclone, JRE), excluindo motores baixados sob demanda
+Source: ".\dependencias\*"; DestDir: "{app}\dependencias"; Excludes: "motores\*, versoes\*"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
 
 [Icons]
 Name: "{autodesktop}\Relay"; Filename: "{app}\Relay.exe"; IconFilename: "{app}\relay_ico.ico"

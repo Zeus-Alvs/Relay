@@ -22,11 +22,17 @@ def _get_subprocess_kwargs() -> dict:
     return kwargs
 
 def tailscale_up(auth_key: str) -> bool:
-    """Sobe a VPN e lida com chaves expiradas/inválidas"""
+    """Sobe a VPN silenciosamente em segundo plano (sem abrir GUI/login) e lida com chaves expiradas."""
     cmd = [r"C:\Program Files\Tailscale\tailscale.exe", "up", f"--authkey={auth_key}", "--reset"]
     kwargs = _get_subprocess_kwargs()
     
     try:
+        # Garante que o serviço de fundo do Tailscale esteja ativo sem abrir o tailscale-ipn.exe (GUI)
+        if os.name == 'nt':
+            try:
+                subprocess.run(["sc", "start", "Tailscale"], capture_output=True, text=True, **kwargs)
+            except Exception:
+                pass
         logger.info("Iniciando conexão com a rede Tailscale...")
         # O terminal fica oculto e capturamos tudo para ver se a chave expirou
         processo = subprocess.run(cmd, capture_output=True, text=True, **kwargs)

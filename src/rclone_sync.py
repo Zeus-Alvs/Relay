@@ -80,7 +80,7 @@ def rclone_pull(rclone_exe: str, config_path: str, remote_dir: str, local_dir: s
         logger.error(f"Erro inesperado (Pull): {e}")
         return None
 
-def rclone_push(rclone_exe: str, config_path: str, local_dir: str, remote_dir: str) -> bool:
+def rclone_push(rclone_exe: str, config_path: str, local_dir: str, remote_dir: str, excludes: Optional[list] = None) -> bool:
     """
     Executa o upload dos dados salvos no disco local para a nuvem.
     Esta operação é projetada para ser bloqueante, garantindo que o Mutex (Firebase)
@@ -91,6 +91,7 @@ def rclone_push(rclone_exe: str, config_path: str, local_dir: str, remote_dir: s
         config_path (str): Caminho absoluto para o arquivo 'rclone.conf'.
         local_dir (str): Diretório local origem.
         remote_dir (str): Diretório remoto destino (ex: 'gdrive:Minecraft/World').
+        excludes (Optional[list]): Padrões --exclude opcionais (ex: ['mods/**', 'resourcepacks/**']).
         
     Returns:
         bool: True se a operação sincronizou os dados com sucesso para a nuvem, False em caso de erro.
@@ -108,6 +109,9 @@ def rclone_push(rclone_exe: str, config_path: str, local_dir: str, remote_dir: s
         "--fast-list",
         "--verbose"
     ]
+    if excludes:
+        for padrao in excludes:
+            cmd.extend(["--exclude", padrao])
     
     kwargs = _get_subprocess_kwargs()
     

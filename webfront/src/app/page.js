@@ -280,9 +280,9 @@ function Download() {
           </div>
 
           <div className="download-card">
-            <span className="download-version">● v1.0</span>
+            <span className="download-version">● v2.0</span>
             <h3>Relay Installer</h3>
-            <p className="download-desc">Windows • ~700 MB (inclui 3 motores de servidor)</p>
+            <p className="download-desc">Windows • ~228 MB (baixa motores sob demanda)</p>
 
             <a
               href="https://github.com/Zeus-Alvs/Relay/releases/download/installer/Relay_Installer.exe"

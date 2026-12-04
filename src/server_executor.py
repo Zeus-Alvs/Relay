@@ -6,6 +6,7 @@ import struct
 import os
 import secrets
 import time
+from collections import deque
 
 logger = logging.getLogger(__name__)
 
@@ -13,6 +14,68 @@ logger = logging.getLogger(__name__)
 _server_process = None
 _rcon_password = None
 _rcon_port = 25575
+
+# --- Console ao Vivo (Buffer circular de 500 linhas) ---
+MAX_CONSOLE_LINES = 500
+_console_buffer = deque(maxlen=MAX_CONSOLE_LINES)
+_console_listeners = []
+_console_lock = threading.Lock()
+
+
+def registrar_listener_console(callback):
+    """Registra callback(linha: str) chamado a cada nova linha do servidor."""
+    with _console_lock:
+        if callback not in _console_listeners:
+            _console_listeners.append(callback)
+
+
+def remover_listener_console(callback):
+    """Remove callback previamente registrado no console."""
+    with _console_lock:
+        if callback in _console_listeners:
+            _console_listeners.remove(callback)
+
+
+def obter_historico_console():
+    """Retorna cópia das últimas linhas do console (até 500)."""
+    with _console_lock:
+        return list(_console_buffer)
+
+
+def _publicar_linha_console(linha: str):
+    """Armazena a linha no buffer circular e notifica listeners ativos."""
+    texto = linha.rstrip("\r\n")
+    with _console_lock:
+        _console_buffer.append(texto)
+        listeners = list(_console_listeners)
+    for cb in listeners:
+        try:
+            cb(texto)
+        except Exception:
+            pass
+
+
+def servidor_local_esta_rodando() -> bool:
+    """Retorna True se o processo Java do servidor estiver ativo."""
+    return _server_process is not None and _server_process.poll() is None
+
+
+def enviar_comando_servidor(comando: str):
+    """Envia um comando diretamente para o stdin do servidor Minecraft ativo."""
+    global _server_process
+    cmd = (comando or "").strip()
+    if not cmd:
+        return False, "Comando vazio."
+    if not _server_process or _server_process.poll() is not None:
+        return False, "Servidor não está em execução."
+    try:
+        _server_process.stdin.write(cmd + "\n")
+        _server_process.stdin.flush()
+        _publicar_linha_console(f"> {cmd}")
+        return True, "Comando enviado."
+    except Exception as e:
+        logger.error(f"Falha ao enviar comando via stdin: {e}")
+        return False, f"Erro ao enviar comando: {e}"
 
 
 # =============================================
@@ -151,11 +214,12 @@ def _preparar_rcon_no_properties(server_dir):
 # =============================================
 
 def _esvaziar_tubo(processo):
-    """Lê continuamente a saída do Java para evitar o entupimento do PIPE (Deadlock)."""
+    """Lê continuamente a saída do Java para evitar deadlock e alimentar o console ao vivo."""
     try:
         for linha in iter(processo.stdout.readline, ''):
             if not linha:
                 break
+            _publicar_linha_console(linha)
     except Exception:
         pass
 
@@ -167,6 +231,9 @@ def run_minecraft_server(java_exe, server_dir, jar_name):
     Bloqueia a thread até o processo Java morrer.
     """
     global _server_process
+
+    with _console_lock:
+        _console_buffer.clear()
 
     # Prepara o RCON antes de lançar o servidor
     _preparar_rcon_no_properties(server_dir)

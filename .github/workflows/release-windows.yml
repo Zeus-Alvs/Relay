@@ -35,7 +35,7 @@ jobs:
           python -m PyInstaller --noconfirm --clean --onefile --windowed --name Relay --icon "src\relay_ico.ico" --paths "src" --collect-all customtkinter --hidden-import pystray._win32 --hidden-import PIL._tkinter_finder --add-data "src\relay_ico.ico;." --add-data "src\relay_ico.png;." "src\launcher.py"
 
       - name: Upload artefato do Workflow
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: Relay-Windows-x64
           path: dist/Relay.exe

@@ -22,7 +22,8 @@ from auth_manager import limpar_sessao, get_db_base_url
 from mente_coletiva import (executar_ciclo_host, release_firebase_lock, encerrar_host_local, 
                             sair_do_relay, deletar_mundo_local, sincronizacao_manual,
                             sincronizar_server_properties_push, listar_backups_servidor,
-                            criar_backup_servidor, restaurar_backup_servidor)
+                            criar_backup_servidor, restaurar_backup_servidor,
+                            trocar_motor_servidor)
 from gestor_banco import (cadastrar_usuario, fazer_login, fazer_login_google,
                           restaurar_sessao, recuperar_senha,
                           alternar_fila, obter_dados_cluster, 
@@ -36,7 +37,8 @@ from gestor_banco import (cadastrar_usuario, fazer_login, fazer_login_google,
 from engine_manager import MOTORES_SUPORTADOS, listar_versoes
 from world_manager import (TIPOS_MUNDO_UI, LABEL_PARA_LEVEL_TYPE, LEVEL_TYPE_PARA_LABEL,
                            obter_mundos_servidor, criar_mundo_servidor,
-                           ativar_mundo_servidor, limpar_pastas_mundo_local)
+                           ativar_mundo_servidor, limpar_pastas_mundo_local,
+                           avaliar_risco_troca_motor)
 from mod_manager import (parse_motor_info, buscar_modrinth_paginado,
                          tipos_permitidos_para_motor,
                          resolver_dependencias_recursivo, extrair_modpack_mrpack,
@@ -77,9 +79,9 @@ class RelayLauncher(ctk.CTk):
 
         self.title("Relay")
         self.configure(fg_color=THEME["bg_app"])
-        self.geometry("470x700")
+        self.geometry("430x560")
         self.resizable(False, True)
-        self.minsize(460, 620)
+        self.minsize(420, 520)
 
         # Força o Windows a usar o nosso ícone na barra de tarefas em vez do ícone do Python
         try:
@@ -168,9 +170,9 @@ class RelayLauncher(ctk.CTk):
 
         self.var_overlay_ativo = ctk.BooleanVar(value=True)
         self.google_icon = self._criar_icone_google()
-        self.app_logo = carregar_logo_app(BASE_DIR, CURRENT_DIR if not getattr(sys, 'frozen', False) else None, size=48)
-        self.app_logo_sm = carregar_logo_app(BASE_DIR, CURRENT_DIR if not getattr(sys, 'frozen', False) else None, size=24)
-        self.welcome_banner = criar_banner_gradiente(404, 148, cor_inicio=(13, 27, 56), cor_fim=(10, 54, 96), radius=14)
+        self.app_logo = carregar_logo_app(BASE_DIR, CURRENT_DIR if not getattr(sys, 'frozen', False) else None, size=42)
+        self.app_logo_sm = carregar_logo_app(BASE_DIR, CURRENT_DIR if not getattr(sys, 'frozen', False) else None, size=22)
+        self.welcome_banner = criar_banner_gradiente(374, 120, cor_inicio=(13, 27, 56), cor_fim=(10, 54, 96), radius=12)
         self._pulse_state = False
         self._pulse_colors = None
         self._pulse_job = None
@@ -244,7 +246,7 @@ class RelayLauncher(ctk.CTk):
             f.pack_forget()
         if hasattr(self, 'lbl_reg_status'): self.lbl_reg_status.configure(text="")
         if hasattr(self, 'lbl_log_status'): self.lbl_log_status.configure(text="")
-        frame.pack(pady=16, padx=16, fill="both", expand=True)
+        frame.pack(pady=10, padx=12, fill="both", expand=True)
 
     # ==========================================
     # RADAR EM TEMPO REAL POR ABA (3 SEGUNDOS)
@@ -410,14 +412,34 @@ class RelayLauncher(ctk.CTk):
         for w in self.scroll_fila.winfo_children():
             w.destroy()
 
-        self.lbl_fila_titulo.configure(text=f"Fila de Espera ({len(fila)})")
+        qtd = len(fila)
+        self.lbl_fila_titulo.configure(text=f"Fila de Espera ({qtd})")
+
+        # Altura enxuta (~50% do anterior): cresce até ~5 usuários e só exibe scrollbar quando excede 5
+        if qtd == 0:
+            altura_fila = 34
+        elif qtd <= 5:
+            altura_fila = max(36, qtd * 22 + 8)
+        else:
+            altura_fila = 112
+
+        try:
+            self.scroll_fila.configure(height=altura_fila)
+            self.scroll_fila._parent_canvas.configure(height=altura_fila)
+            if qtd > 5:
+                self.scroll_fila._scrollbar.grid()
+            else:
+                self.scroll_fila._scrollbar.grid_remove()
+        except Exception:
+            pass
+
         if not fila:
             ctk.CTkLabel(
                 self.scroll_fila,
                 text="Nenhum jogador na fila",
                 text_color=THEME["text_muted"],
-                font=ui_font(12),
-            ).pack(pady=8, anchor="w", padx=8)
+                font=ui_font(11.5),
+            ).pack(pady=4, anchor="w", padx=6)
             return
 
         for idx, user in enumerate(fila, start=1):
@@ -427,9 +449,22 @@ class RelayLauncher(ctk.CTk):
                 self.scroll_fila,
                 text=texto,
                 text_color=THEME["primary_text"] if is_me else THEME["text_primary"],
-                font=ui_font(12, "bold" if is_me else "normal"),
+                font=ui_font(11.5, "bold" if is_me else "normal"),
                 anchor="w",
-            ).pack(fill="x", padx=8, pady=2)
+            ).pack(fill="x", padx=6, pady=1)
+
+    def _atualizar_visibilidade_stop(self, visivel, habilitado=False):
+        """Exibe o botão Encerrar Servidor somente quando o servidor local está iniciado/online."""
+        if not hasattr(self, "btn_stop"):
+            return
+        if visivel:
+            self.btn_stop.configure(state="normal" if habilitado else "disabled")
+            if not self.btn_stop.winfo_manager():
+                self.btn_stop.pack(pady=(0, 6), fill="x")
+        else:
+            self.btn_stop.configure(state="disabled")
+            if self.btn_stop.winfo_manager():
+                self.btn_stop.pack_forget()
 
     # ==========================================
     # LÓGICA DO WIDGET FLUTUANTE (OVERLAY E LED)
@@ -529,9 +564,9 @@ class RelayLauncher(ctk.CTk):
         # =========================================================
         if self.is_running:
             if "ONLINE" in mensagem.upper():
-                self._set_status_badge("Online", "#2e7d32")
-                self.btn_stop.configure(state="normal") # LIBERA O STOP
-                self.btn_play.configure(text="Servidor Online", fg_color="#1f538d", state="disabled")
+                self._set_status_badge("Online", THEME["success_text"], pulse=THEME["dot_online"])
+                self._atualizar_visibilidade_stop(True, habilitado=True)
+                self.btn_play.configure(text="Servidor Online", fg_color=THEME["primary"], state="disabled")
                 if hasattr(self, "btn_console"):
                     self.btn_console.configure(state="normal")
 
@@ -644,11 +679,11 @@ class RelayLauncher(ctk.CTk):
     def start_orchestrator(self):
         """TRAVA TUDO no início do processo"""
         self.is_running = True
-        self.btn_play.configure(state="disabled", text="Iniciando...", fg_color="#52525b")
-        self.btn_stop.configure(state="disabled") # TRAVADO ATÉ FICAR ONLINE
+        self.btn_play.configure(state="disabled", text="Iniciando...", fg_color=THEME["secondary"])
+        self._atualizar_visibilidade_stop(False)
         if self.estado_cluster_atual != "ONLINE":
-            self._set_status_badge("Iniciando", "#d4a017")
-            self.lbl_bastao_user.configure(text=f"{self.logged_name} (iniciando...)")
+            self._set_status_badge("Iniciando", THEME["warning_text"], pulse=THEME["dot_starting"])
+            self.lbl_bastao_user.configure(text=f"{self.logged_name} (iniciando...)", text_color=THEME["warning_text"])
         threading.Thread(target=self.run_daemon_background, args=(self.logged_name, self.servidor_atual), daemon=True).start()
 
     def run_daemon_background(self, usuario, codigo):
@@ -657,24 +692,24 @@ class RelayLauncher(ctk.CTk):
 
     def stop_orchestrator(self):
         """TRAVA TUDO na hora de parar para evitar duplo clique"""
-        self.update_ui_status("Encerrando e salvando mapa...", "orange")
-        self.btn_stop.configure(state="disabled") # TRAVA 100% IMEDIATAMENTE
-        self.btn_play.configure(state="disabled", text="Encerrando...", fg_color="#52525b")
+        self.update_ui_status("Encerrando e salvando mapa...", THEME["warning_text"])
+        self._atualizar_visibilidade_stop(True, habilitado=False)
+        self.btn_play.configure(state="disabled", text="Encerrando...", fg_color=THEME["secondary"])
         encerrar_host_local()
 
     def reset_ui_after_teardown(self):
         """DESTRAVA quando o ciclo completo termina e o Java morre"""
         self.is_running = False
         self._acao_otimista_ate = 0.0
-        self.btn_stop.configure(state="disabled")
+        self._atualizar_visibilidade_stop(False)
         if hasattr(self, "btn_console"):
             self.btn_console.configure(state="disabled")
         if self.estado_cluster_atual == "ONLINE" and self.host_atual != self.logged_name:
-            self.btn_play.configure(state="normal", text="Sair da Fila", fg_color="#c26a00", hover_color="#965100", command=self.acao_sair_fila)
+            self.btn_play.configure(state="normal", text="Sair da Fila", fg_color=THEME["warning"], hover_color=THEME["warning_hover"], command=self.acao_sair_fila)
         else:
-            self._set_status_badge("Offline", "#6b7280")
-            self.lbl_bastao_user.configure(text="Nenhum host ativo")
-            self.btn_play.configure(state="normal", text="Conectar / Iniciar Servidor", fg_color="#2e7d32", hover_color="#1b5e20", command=self.acao_entrar_fila)
+            self._set_status_badge("Offline", THEME["text_muted"], pulse=None)
+            self.lbl_bastao_user.configure(text="Nenhum host ativo", text_color=THEME["text_muted"])
+            self.btn_play.configure(state="normal", text="Conectar / Iniciar Servidor", fg_color=THEME["success"], hover_color=THEME["success_hover"], command=self.acao_entrar_fila)
 
     # ==========================================
     # RESTANTE DO CÓDIGO (TELAS, LOGIN, ADMIN)
@@ -752,8 +787,8 @@ class RelayLauncher(ctk.CTk):
 
     def build_welcome_screen(self):
         # Card principal centralizado com banner gradiente azul/ardósia (sem roxo)
-        hero_card = criar_card(self.frame_welcome, corner_radius=16, fg_color=THEME["bg_surface"])
-        hero_card.pack(fill="x", padx=12, pady=(44, 18))
+        hero_card = criar_card(self.frame_welcome, corner_radius=14, fg_color=THEME["bg_surface"])
+        hero_card.pack(fill="x", padx=6, pady=(20, 12))
 
         if self.welcome_banner:
             banner_lbl = ctk.CTkLabel(hero_card, text="", image=self.welcome_banner)
@@ -761,49 +796,49 @@ class RelayLauncher(ctk.CTk):
             overlay_brand = ctk.CTkFrame(banner_lbl, fg_color="transparent")
             overlay_brand.place(relx=0.5, rely=0.5, anchor="center")
             if self.app_logo:
-                ctk.CTkLabel(overlay_brand, text="", image=self.app_logo).pack(pady=(0, 6))
+                ctk.CTkLabel(overlay_brand, text="", image=self.app_logo).pack(pady=(0, 4))
             ctk.CTkLabel(
                 overlay_brand, text="Relay",
-                font=ui_font(30, "bold"), text_color=THEME["text_primary"]
+                font=ui_font(26, "bold"), text_color=THEME["text_primary"]
             ).pack()
             ctk.CTkLabel(
                 overlay_brand, text="Orquestrador Descentralizado de Servidores",
-                font=ui_font(12), text_color="#CBD5E1"
-            ).pack(pady=(2, 0))
+                font=ui_font(11), text_color="#CBD5E1"
+            ).pack(pady=(1, 0))
         else:
             if self.app_logo:
-                ctk.CTkLabel(hero_card, text="", image=self.app_logo).pack(pady=(28, 6))
+                ctk.CTkLabel(hero_card, text="", image=self.app_logo).pack(pady=(20, 4))
             ctk.CTkLabel(
                 hero_card, text="Relay",
-                font=ui_font(32, "bold"), text_color=THEME["text_primary"]
+                font=ui_font(28, "bold"), text_color=THEME["text_primary"]
             ).pack()
             ctk.CTkLabel(
                 hero_card, text="Orquestrador Descentralizado de Servidores",
-                font=ui_font(12), text_color=THEME["text_secondary"]
-            ).pack(pady=(2, 14))
+                font=ui_font(11.5), text_color=THEME["text_secondary"]
+            ).pack(pady=(2, 10))
 
         ctk.CTkLabel(
             hero_card,
             text="Revezamento automático de host, sincronização na nuvem e mods integrados via Modrinth.",
-            font=ui_font(12.5), text_color=THEME["text_secondary"],
-            wraplength=340, justify="center",
-        ).pack(padx=24, pady=(18, 22))
+            font=ui_font(12), text_color=THEME["text_secondary"],
+            wraplength=330, justify="center",
+        ).pack(padx=20, pady=(14, 16))
 
         criar_botao(
-            hero_card, text="Criar conta", variant="primary", height=44,
+            hero_card, text="Criar conta", variant="primary", height=40,
             command=lambda: self.show_frame(self.frame_register)
-        ).pack(pady=(0, 10), fill="x", padx=24)
+        ).pack(pady=(0, 8), fill="x", padx=20)
 
         criar_botao(
-            hero_card, text="Fazer Login", variant="secondary", height=44,
+            hero_card, text="Fazer Login", variant="secondary", height=40,
             command=lambda: self.show_frame(self.frame_login)
-        ).pack(pady=(0, 24), fill="x", padx=24)
+        ).pack(pady=(0, 18), fill="x", padx=20)
 
         ctk.CTkLabel(
             self.frame_welcome,
             text="Vanilla  ·  Paper  ·  Fabric  ·  Tailscale  ·  Google Drive",
-            font=ui_font(11), text_color=THEME["text_muted"]
-        ).pack(pady=(6, 0))
+            font=ui_font(10.5), text_color=THEME["text_muted"]
+        ).pack(pady=(4, 0))
 
     def build_register_screen(self):
         card = criar_card(self.frame_register, corner_radius=16, fg_color=THEME["bg_surface"])
@@ -946,7 +981,7 @@ class RelayLauncher(ctk.CTk):
 
         self.scroll_servidores = ctk.CTkScrollableFrame(
             self.frame_hub,
-            height=330,
+            height=260,
             fg_color=THEME["bg_surface"],
             border_width=1,
             border_color=THEME["border_subtle"],
@@ -954,16 +989,16 @@ class RelayLauncher(ctk.CTk):
             scrollbar_button_color=THEME["border_subtle"],
             scrollbar_button_hover_color=THEME["border_strong"],
         )
-        self.scroll_servidores.pack(fill="both", expand=True, pady=(0, 14))
+        self.scroll_servidores.pack(fill="both", expand=True, pady=(0, 10))
 
         frame_hub_actions = ctk.CTkFrame(self.frame_hub, fg_color="transparent")
-        frame_hub_actions.pack(fill="x", pady=(0, 4))
+        frame_hub_actions.pack(fill="x", pady=(0, 2))
         criar_botao(
-            frame_hub_actions, text="Entrar com Código", variant="primary", height=42,
+            frame_hub_actions, text="Entrar com Código", variant="primary", height=38,
             command=lambda: self.show_frame(self.frame_join_server)
-        ).pack(pady=(0, 8), fill="x")
+        ).pack(pady=(0, 6), fill="x")
         criar_botao(
-            frame_hub_actions, text="Criar Novo Servidor", variant="secondary", height=42,
+            frame_hub_actions, text="Criar Novo Servidor", variant="secondary", height=38,
             command=self.ir_para_criar_servidor
         ).pack(fill="x")
 
@@ -1111,33 +1146,17 @@ class RelayLauncher(ctk.CTk):
         self._acao_otimista_ate = 0.0
 
         self.lbl_dash_server_name.configure(text=nome_servidor)
-        self.lbl_dash_versao.configure(text=f"Motor: {versao}")
+        self._atualizar_motor_no_dashboard(versao or "")
         self.btn_codigo_copia.configure(text=f"Código: {codigo}")
         self.lbl_ip_endereco.configure(text="Carregando endereço...", text_color=THEME["text_muted"])
         self.btn_copiar_ip.configure(state="disabled", text="Copiar IP")
-        if hasattr(self, "btn_conteudo_dash"):
-            _, loader_srv = parse_motor_info(versao or "")
-            if loader_srv == "vanilla":
-                txt_conteudo = "Texturas (Modrinth)"
-            elif loader_srv in ("paper", "spigot", "purpur", "bukkit", "folia"):
-                txt_conteudo = "Plugins e Texturas"
-            else:
-                txt_conteudo = "Mods e Conteúdo"
-            pode_gerenciar = cargo in ("admin", "editor")
-            self.btn_conteudo_dash.configure(
-                text=txt_conteudo,
-                state="normal" if pode_gerenciar else "disabled",
-                fg_color=THEME["primary"] if pode_gerenciar else THEME["secondary"],
-                hover_color=THEME["primary_hover"] if pode_gerenciar else THEME["secondary"],
-                text_color="#FFFFFF" if pode_gerenciar else THEME["text_disabled"],
-            )
 
         # Estado inicial limpo enquanto a primeira leitura imediata chega do Firebase
         self._set_status_badge("Verificando...", THEME["text_muted"], pulse=None)
         self.lbl_bastao_user.configure(text="Carregando...", text_color=THEME["text_muted"])
         self.lbl_status.configure(text="Status: Sincronizando estado do servidor...", text_color=THEME["text_secondary"])
         self.btn_play.configure(state="disabled", text="Sincronizando...", fg_color=THEME["secondary"])
-        self.btn_stop.configure(state="disabled")
+        self._atualizar_visibilidade_stop(False)
         self._renderizar_fila_ui([])
 
         if versao and versao != "Vazio":
@@ -1293,155 +1312,161 @@ class RelayLauncher(ctk.CTk):
         ).pack(pady=(0, 24), fill="x", padx=28)
 
     def build_dashboard_screen(self):
-        # Cabeçalho superior
+        # Cabeçalho superior compacto
         frame_header = ctk.CTkFrame(self.frame_dashboard, fg_color="transparent")
-        frame_header.pack(fill="x", pady=(0, 8))
+        frame_header.pack(fill="x", pady=(0, 4))
         criar_botao(
-            frame_header, text="← Hub", variant="ghost", width=72, height=30, font_size=12,
+            frame_header, text="← Hub", variant="ghost", width=68, height=28, font_size=11.5,
             command=self.voltar_para_hub
         ).pack(side="left")
         self.lbl_dash_server_name = ctk.CTkLabel(
             frame_header, text="Carregando...",
-            font=ui_font(18, "bold"), text_color=THEME["text_primary"]
+            font=ui_font(16.5, "bold"), text_color=THEME["text_primary"]
         )
         self.lbl_dash_server_name.pack(side="right")
 
         # Linha de metadados (Motor + Código de Convite clicável)
         frame_meta = ctk.CTkFrame(self.frame_dashboard, fg_color="transparent")
-        frame_meta.pack(fill="x", pady=(0, 10))
+        frame_meta.pack(fill="x", pady=(0, 6))
         self.lbl_dash_versao = ctk.CTkLabel(
-            frame_meta, text="Motor: ...", text_color=THEME["text_secondary"], font=ui_font(12)
+            frame_meta, text="Motor: ...", text_color=THEME["text_secondary"], font=ui_font(11.5)
         )
         self.lbl_dash_versao.pack(side="left")
         self.btn_codigo_copia = ctk.CTkButton(
             frame_meta, text="Código: ---", fg_color=THEME["primary_soft"],
             hover_color="#1D3566", border_width=1, border_color=THEME["border_accent"],
-            text_color=THEME["primary_text"], corner_radius=8,
-            font=ui_font(11, "bold", mono=True), width=116, height=26,
+            text_color=THEME["primary_text"], corner_radius=7,
+            font=ui_font(10.5, "bold", mono=True), width=110, height=24,
             command=self.copiar_codigo
         )
         self.btn_codigo_copia.pack(side="right")
 
         # Card de Endereço IP (DuckDNS) + Botão Copiar IP
-        frame_ip = criar_card(self.frame_dashboard, corner_radius=12, fg_color=THEME["bg_card"])
-        frame_ip.pack(fill="x", pady=(0, 10))
+        frame_ip = criar_card(self.frame_dashboard, corner_radius=11, fg_color=THEME["bg_card"])
+        frame_ip.pack(fill="x", pady=(0, 6))
         ctk.CTkLabel(
             frame_ip, text="ENDEREÇO DO SERVIDOR",
-            font=ui_font(10, "bold"), text_color=THEME["text_muted"]
-        ).pack(anchor="w", padx=14, pady=(10, 2))
+            font=ui_font(9.5, "bold"), text_color=THEME["text_muted"]
+        ).pack(anchor="w", padx=12, pady=(7, 1))
         frame_ip_row = ctk.CTkFrame(frame_ip, fg_color="transparent")
-        frame_ip_row.pack(fill="x", padx=14, pady=(0, 12))
+        frame_ip_row.pack(fill="x", padx=12, pady=(0, 8))
         self.lbl_ip_endereco = ctk.CTkLabel(
             frame_ip_row, text="Carregando endereço...",
-            font=ui_font(13, "bold", mono=True), text_color=THEME["text_primary"], anchor="w"
+            font=ui_font(12.5, "bold", mono=True), text_color=THEME["text_primary"], anchor="w"
         )
         self.lbl_ip_endereco.pack(side="left", fill="x", expand=True)
         self.btn_copiar_ip = criar_botao(
-            frame_ip_row, text="Copiar IP", variant="primary", width=92, height=30,
-            font_size=12, state="disabled", command=self.copiar_ip_servidor
+            frame_ip_row, text="Copiar IP", variant="primary", width=86, height=28,
+            font_size=11.5, state="disabled", command=self.copiar_ip_servidor
         )
         self.btn_copiar_ip.pack(side="right", padx=(8, 0))
         aplicar_hover_card(frame_ip)
 
         # Card de Status em Tempo Real + Host Atual
-        frame_estado = criar_card(self.frame_dashboard, corner_radius=12, fg_color=THEME["bg_card"])
-        frame_estado.pack(fill="x", pady=(0, 10))
+        frame_estado = criar_card(self.frame_dashboard, corner_radius=11, fg_color=THEME["bg_card"])
+        frame_estado.pack(fill="x", pady=(0, 6))
 
         frame_status_row = ctk.CTkFrame(frame_estado, fg_color="transparent")
-        frame_status_row.pack(fill="x", padx=14, pady=(11, 5))
+        frame_status_row.pack(fill="x", padx=12, pady=(8, 3))
         ctk.CTkLabel(
             frame_status_row, text="Status do Servidor",
-            font=ui_font(12), text_color=THEME["text_secondary"]
+            font=ui_font(11.5), text_color=THEME["text_secondary"]
         ).pack(side="left")
         frame_badge = ctk.CTkFrame(frame_status_row, fg_color="transparent")
         frame_badge.pack(side="right")
         self.lbl_server_dot = ctk.CTkLabel(
-            frame_badge, text="●", font=ui_font(13), text_color=THEME["text_muted"], width=14
+            frame_badge, text="●", font=ui_font(12), text_color=THEME["text_muted"], width=12
         )
-        self.lbl_server_dot.pack(side="left", padx=(0, 5))
+        self.lbl_server_dot.pack(side="left", padx=(0, 4))
         self.lbl_server_state = ctk.CTkLabel(
-            frame_badge, text="Offline", font=ui_font(12, "bold"), text_color=THEME["text_muted"]
+            frame_badge, text="Offline", font=ui_font(11.5, "bold"), text_color=THEME["text_muted"]
         )
         self.lbl_server_state.pack(side="left")
 
-        # Divisor sutil
-        ctk.CTkFrame(frame_estado, height=1, fg_color=THEME["border_subtle"]).pack(fill="x", padx=14, pady=2)
+        ctk.CTkFrame(frame_estado, height=1, fg_color=THEME["border_subtle"]).pack(fill="x", padx=12, pady=1)
 
         frame_host_row = ctk.CTkFrame(frame_estado, fg_color="transparent")
-        frame_host_row.pack(fill="x", padx=14, pady=(5, 11))
+        frame_host_row.pack(fill="x", padx=12, pady=(3, 8))
         ctk.CTkLabel(
             frame_host_row, text="Host Atual",
-            font=ui_font(12), text_color=THEME["text_secondary"]
+            font=ui_font(11.5), text_color=THEME["text_secondary"]
         ).pack(side="left")
         self.lbl_bastao_user = ctk.CTkLabel(
             frame_host_row, text="Nenhum host ativo",
-            font=ui_font(12, "bold"), text_color=THEME["text_muted"]
+            font=ui_font(11.5, "bold"), text_color=THEME["text_muted"]
         )
         self.lbl_bastao_user.pack(side="right")
 
-        # Card de Fila de Espera em Tempo Real (compacto)
-        frame_fila_box = criar_card(self.frame_dashboard, corner_radius=12, fg_color=THEME["bg_card"])
-        frame_fila_box.pack(fill="x", pady=(0, 10))
+        # Card de Fila de Espera em Tempo Real (enxuto: cresce até ~5 jogadores, scroll só se exceder)
+        frame_fila_box = criar_card(self.frame_dashboard, corner_radius=11, fg_color=THEME["bg_card"])
+        frame_fila_box.pack(fill="x", pady=(0, 6))
         self.lbl_fila_titulo = ctk.CTkLabel(
             frame_fila_box, text="Fila de Espera (0)",
-            font=ui_font(12, "bold"), text_color=THEME["text_primary"]
+            font=ui_font(11.5, "bold"), text_color=THEME["text_primary"]
         )
-        self.lbl_fila_titulo.pack(anchor="w", padx=14, pady=(10, 4))
+        self.lbl_fila_titulo.pack(anchor="w", padx=12, pady=(7, 3))
         self.scroll_fila = ctk.CTkScrollableFrame(
-            frame_fila_box, height=52, fg_color=THEME["bg_inner"],
+            frame_fila_box, height=34, fg_color=THEME["bg_inner"],
             corner_radius=8, border_width=1, border_color=THEME["border_subtle"],
             scrollbar_button_color=THEME["border_subtle"],
             scrollbar_button_hover_color=THEME["border_strong"],
         )
-        self.scroll_fila.pack(fill="x", padx=10, pady=(0, 10))
+        self.scroll_fila.pack(fill="x", padx=8, pady=(0, 8))
+        try:
+            self.scroll_fila._parent_canvas.configure(height=34)
+            self.scroll_fila._scrollbar.grid_remove()
+        except Exception:
+            pass
 
         # Status operacional + Overlay
         self.lbl_status = ctk.CTkLabel(
             self.frame_dashboard, text="Status: Pronto", text_color=THEME["text_secondary"],
-            font=ui_font(11.5), wraplength=390
+            font=ui_font(11), wraplength=370
         )
-        self.lbl_status.pack(pady=(2, 6))
+        self.lbl_status.pack(pady=(1, 4))
 
         self.sw_overlay = criar_switch(
             self.frame_dashboard, text="Exibir indicador flutuante (Overlay)",
-            variable=self.var_overlay_ativo, font_size=11.5
+            variable=self.var_overlay_ativo, font_size=11
         )
-        self.sw_overlay.pack(pady=(0, 12))
+        self.sw_overlay.pack(pady=(0, 8))
 
         # Ações principais
         self.btn_play = criar_botao(
             self.frame_dashboard, text="Conectar / Iniciar Servidor",
-            variant="success", height=44, font_size=14, command=self.acao_entrar_fila
+            variant="success", height=40, font_size=13, command=self.acao_entrar_fila
         )
-        self.btn_play.pack(pady=(0, 8), fill="x")
+        self.btn_play.pack(pady=(0, 6), fill="x")
 
+        # Slot dedicado para o botão Stop (oculto quando o servidor não está rodando localmente)
+        self.frame_stop_slot = ctk.CTkFrame(self.frame_dashboard, fg_color="transparent", height=0)
+        self.frame_stop_slot.pack(fill="x")
         self.btn_stop = criar_botao(
-            self.frame_dashboard, text="Encerrar Servidor (Stop)",
-            variant="danger", height=36, font_size=12.5, state="disabled",
+            self.frame_stop_slot, text="Encerrar Servidor (Stop)",
+            variant="danger", height=34, font_size=12, state="disabled",
             command=self.stop_orchestrator
         )
-        self.btn_stop.pack(pady=(0, 8), fill="x")
 
         # Barra em destaque: Gerenciar Conteúdo (Modrinth) + Histórico
         frame_util = ctk.CTkFrame(self.frame_dashboard, fg_color="transparent")
-        frame_util.pack(fill="x", pady=(0, 8))
+        frame_util.pack(fill="x", pady=(0, 6))
         self.btn_conteudo_dash = criar_botao(
-            frame_util, text="Mods e Conteúdo", variant="primary", height=38, font_size=12.5,
+            frame_util, text="Mods e Conteúdo", variant="primary", height=35, font_size=12,
             state="disabled", command=self.abrir_gerenciador_conteudo
         )
-        self.btn_conteudo_dash.pack(side="left", expand=True, fill="x", padx=(0, 5))
+        self.btn_conteudo_dash.pack(side="left", expand=True, fill="x", padx=(0, 4))
         self.btn_historico = criar_botao(
-            frame_util, text="Histórico", variant="secondary", height=38, font_size=12.5,
+            frame_util, text="Histórico", variant="secondary", height=35, font_size=12,
             command=self.abrir_historico_atividades
         )
-        self.btn_historico.pack(side="right", expand=True, fill="x", padx=(5, 0))
+        self.btn_historico.pack(side="right", expand=True, fill="x", padx=(4, 0))
 
         self.btn_configuracoes = criar_botao(
             self.frame_dashboard, text="Configurações do Servidor",
-            variant="ghost", height=36, font_size=12.5,
+            variant="ghost", height=33, font_size=12,
             command=self.abrir_janela_configuracoes
         )
-        self.btn_configuracoes.pack(pady=(0, 4), fill="x")
+        self.btn_configuracoes.pack(pady=(0, 2), fill="x")
 
     def abrir_janela_configuracoes(self):
         janela_cfg = ctk.CTkToplevel(self)
@@ -1542,6 +1567,7 @@ class RelayLauncher(ctk.CTk):
             criar_botao(frame_gestao, text="Editar server.properties", variant="secondary", height=34, font_size=12, state=state_if_offline, command=self.abrir_editor_properties).pack(pady=3, fill="x", padx=14)
 
             if eh_admin:
+                criar_botao(frame_gestao, text="Trocar Motor / Versão", variant="secondary", height=34, font_size=12, state=state_if_offline, command=self.abrir_modal_trocar_motor).pack(pady=3, fill="x", padx=14)
                 criar_botao(frame_gestao, text="Abrir Pasta Local do Servidor", variant="secondary", height=34, font_size=12, command=self.acao_abrir_pasta).pack(pady=3, fill="x", padx=14)
                 criar_botao(frame_gestao, text="Trocar Auth Key Tailscale", variant="secondary", height=34, font_size=12, command=self.abrir_modal_tailscale).pack(pady=3, fill="x", padx=14)
                 criar_botao(frame_gestao, text="Gerir Membros do Servidor", variant="secondary", height=34, font_size=12, command=self.abrir_lista_membros).pack(pady=3, fill="x", padx=14)
@@ -1576,6 +1602,263 @@ class RelayLauncher(ctk.CTk):
                 container_cfg, text="Sair do Servidor", variant="warning", height=36, font_size=12.5,
                 command=self.confirmar_saida_servidor
             ).pack(pady=(4, 12), fill="x", padx=8)
+
+    def _atualizar_motor_no_dashboard(self, nova_versao):
+        """Atualiza self.versao_atual, rótulo do motor e botão de conteúdo no Dashboard."""
+        self.versao_atual = nova_versao or ""
+        if hasattr(self, "lbl_dash_versao"):
+            self.lbl_dash_versao.configure(text=f"Motor: {self.versao_atual or 'Não definido'}")
+        if hasattr(self, "btn_conteudo_dash"):
+            _, loader_srv = parse_motor_info(self.versao_atual)
+            if loader_srv == "vanilla":
+                txt_conteudo = "Texturas (Modrinth)"
+            elif loader_srv in ("paper", "spigot", "purpur", "bukkit", "folia"):
+                txt_conteudo = "Plugins e Texturas"
+            else:
+                txt_conteudo = "Mods e Conteúdo"
+            pode_gerenciar = self.cargo_atual in ("admin", "editor")
+            self.btn_conteudo_dash.configure(
+                text=txt_conteudo,
+                state="normal" if pode_gerenciar else "disabled",
+                fg_color=THEME["primary"] if pode_gerenciar else THEME["secondary"],
+                hover_color=THEME["primary_hover"] if pode_gerenciar else THEME["secondary"],
+                text_color="#FFFFFF" if pode_gerenciar else THEME["text_disabled"],
+            )
+
+    # ==========================================
+    # TROCAR MOTOR / VERSÃO DO SERVIDOR (ADMIN)
+    # ==========================================
+    def abrir_modal_trocar_motor(self):
+        codigo = self.servidor_atual
+        if not codigo or self.cargo_atual != "admin":
+            return
+
+        janela = ctk.CTkToplevel(self)
+        estilizar_modal(
+            janela, self,
+            f"Trocar Motor / Versão — {self.nome_servidor_atual or codigo}",
+            540, 560, self._aplicar_icone_janela
+        )
+
+        versao_atual = self.versao_atual or ""
+        mc_atual, loader_atual = parse_motor_info(versao_atual)
+        motor_inicial = next(
+            (m for m in MOTORES_SUPORTADOS if m.lower() == (loader_atual or "").lower()),
+            "Fabric" if (loader_atual or "").lower() == "vanilla" else "Paper",
+        )
+
+        estado = {"ocupado": False, "req_seq": 0, "qtd_mods": 0}
+
+        ctk.CTkLabel(
+            janela, text="Trocar Motor / Versão",
+            font=ui_font(18, "bold"), text_color=THEME["text_primary"]
+        ).pack(anchor="w", padx=18, pady=(16, 2))
+        ctk.CTkLabel(
+            janela, text=f"Motor atual: {versao_atual or 'Não definido'}",
+            font=ui_font(12), text_color=THEME["text_secondary"]
+        ).pack(anchor="w", padx=18, pady=(0, 10))
+
+        # Card de seleção do novo motor e versão
+        card_sel = criar_card(janela, corner_radius=12, fg_color=THEME["bg_surface"])
+        card_sel.pack(fill="x", padx=18, pady=(0, 10))
+
+        row_m = ctk.CTkFrame(card_sel, fg_color="transparent")
+        row_m.pack(fill="x", padx=14, pady=(12, 6))
+        ctk.CTkLabel(row_m, text="Novo Motor:", font=ui_font(12), text_color=THEME["text_secondary"]).pack(side="left")
+        combo_motor = criar_option_menu(row_m, values=list(MOTORES_SUPORTADOS), width=200)
+        combo_motor.set(motor_inicial)
+        combo_motor.pack(side="right")
+
+        row_v = ctk.CTkFrame(card_sel, fg_color="transparent")
+        row_v.pack(fill="x", padx=14, pady=(4, 12))
+        ctk.CTkLabel(row_v, text="Nova Versão:", font=ui_font(12), text_color=THEME["text_secondary"]).pack(side="left")
+        combo_versao = criar_option_menu(row_v, values=["Carregando..."], state="disabled", width=200)
+        combo_versao.pack(side="right")
+
+        # Card dinâmico de compatibilidade e avisos
+        card_aviso = criar_card(janela, corner_radius=12, fg_color=THEME["bg_card"])
+        card_aviso.pack(fill="both", expand=True, padx=18, pady=(0, 10))
+
+        lbl_aviso_titulo = ctk.CTkLabel(
+            card_aviso, text="Análise de Compatibilidade",
+            font=ui_font(13, "bold"), text_color=THEME["text_primary"], anchor="w"
+        )
+        lbl_aviso_titulo.pack(anchor="w", padx=14, pady=(12, 4))
+
+        scroll_avisos = ctk.CTkScrollableFrame(
+            card_aviso, fg_color="transparent", height=160,
+            scrollbar_button_color=THEME["border_subtle"],
+            scrollbar_button_hover_color=THEME["border_strong"],
+        )
+        scroll_avisos.pack(fill="both", expand=True, padx=10, pady=(0, 10))
+
+        lbl_status = ctk.CTkLabel(
+            janela, text="", text_color=THEME["text_secondary"],
+            font=ui_font(11.5), wraplength=490, justify="left"
+        )
+        lbl_status.pack(anchor="w", padx=18, pady=(0, 8))
+
+        btn_confirmar = criar_botao(
+            janela, text="Criar Backup e Trocar Motor", variant="primary", height=42, font_size=13, state="disabled"
+        )
+        btn_confirmar.pack(fill="x", padx=18, pady=(0, 16))
+
+        def set_status(msg, cor=None):
+            if janela.winfo_exists():
+                lbl_status.configure(text=msg, text_color=cor or THEME["text_secondary"])
+
+        def atualizar_analise(_val=None):
+            if not janela.winfo_exists():
+                return
+            motor_esc = combo_motor.get()
+            ver_esc = combo_versao.get()
+            for w in scroll_avisos.winfo_children():
+                w.destroy()
+
+            if not ver_esc or ver_esc in ("Carregando...", "Erro ao carregar"):
+                lbl_aviso_titulo.configure(text="Carregando versões...", text_color=THEME["text_secondary"])
+                btn_confirmar.configure(state="disabled")
+                return
+
+            nova_str = f"{motor_esc}-{ver_esc}"
+            analise = avaliar_risco_troca_motor(
+                versao_atual, nova_str, qtd_mods_manifesto=estado["qtd_mods"]
+            )
+            nivel = analise["nivel"]
+            if nivel == "mesmo":
+                card_aviso.configure(border_color=THEME["border_subtle"], fg_color=THEME["bg_card"])
+                lbl_aviso_titulo.configure(text=analise["resumo"], text_color=THEME["text_muted"])
+                btn_confirmar.configure(state="disabled")
+            elif nivel == "seguro":
+                card_aviso.configure(border_color=THEME["success"], fg_color=THEME["success_soft"])
+                lbl_aviso_titulo.configure(text=analise["resumo"], text_color=THEME["success_text"])
+                btn_confirmar.configure(state="normal" if not estado["ocupado"] else "disabled")
+            elif nivel == "aviso":
+                card_aviso.configure(border_color=THEME["warning"], fg_color=THEME["warning_soft"])
+                lbl_aviso_titulo.configure(text=analise["resumo"], text_color=THEME["warning_text"])
+                btn_confirmar.configure(state="normal" if not estado["ocupado"] else "disabled")
+            else:  # perigo (downgrade)
+                card_aviso.configure(border_color=THEME["danger"], fg_color=THEME["danger_soft"])
+                lbl_aviso_titulo.configure(text=analise["resumo"], text_color=THEME["danger_text"])
+                btn_confirmar.configure(state="normal" if not estado["ocupado"] else "disabled")
+
+            # Ajusta cor do botão conforme risco
+            if nivel == "perigo":
+                btn_confirmar.configure(fg_color=THEME["danger"], hover_color=THEME["danger_hover"])
+            elif nivel == "aviso":
+                btn_confirmar.configure(fg_color=THEME["warning"], hover_color=THEME["warning_hover"])
+            else:
+                btn_confirmar.configure(fg_color=THEME["primary"], hover_color=THEME["primary_hover"])
+
+            for texto in analise["avisos"]:
+                ctk.CTkLabel(
+                    scroll_avisos, text=f"• {texto}",
+                    font=ui_font(12), text_color=THEME["text_primary"],
+                    wraplength=455, justify="left", anchor="w"
+                ).pack(fill="x", pady=4, padx=4)
+
+        def carregar_versoes(motor_escolhido):
+            estado["req_seq"] += 1
+            req_id = estado["req_seq"]
+            combo_versao.configure(values=["Carregando..."], state="disabled")
+            combo_versao.set("Carregando...")
+            atualizar_analise()
+
+            def _worker():
+                try:
+                    versoes = listar_versoes(motor_escolhido)
+                    erro = ""
+                except Exception as e:
+                    versoes = []
+                    erro = str(e)
+
+                def _aplicar():
+                    if not janela.winfo_exists() or req_id != estado["req_seq"]:
+                        return
+                    if versoes:
+                        combo_versao.configure(values=versoes, state="normal")
+                        if mc_atual and mc_atual in versoes:
+                            combo_versao.set(mc_atual)
+                        else:
+                            combo_versao.set(versoes[0])
+                        atualizar_analise()
+                    else:
+                        combo_versao.configure(values=["Erro ao carregar"], state="disabled")
+                        combo_versao.set("Erro ao carregar")
+                        set_status(f"Erro ao buscar versões: {erro or 'sem resultados'}", THEME["danger_text"])
+                        atualizar_analise()
+
+                try:
+                    janela.after(0, _aplicar)
+                except Exception:
+                    pass
+
+            threading.Thread(target=_worker, daemon=True).start()
+
+        def acao_executar_troca():
+            if estado["ocupado"]:
+                return
+            if self.estado_cluster_atual in ("ONLINE", "INICIANDO") or self.is_running:
+                set_status("O servidor precisa estar OFFLINE para trocar o motor.", THEME["danger_text"])
+                return
+            nova_str = f"{combo_motor.get()}-{combo_versao.get()}"
+            estado["ocupado"] = True
+            btn_confirmar.configure(state="disabled", text="Fazendo backup e aplicando troca...")
+            combo_motor.configure(state="disabled")
+            combo_versao.configure(state="disabled")
+            set_status("Iniciando backup automático e migração segura...", THEME["warning_text"])
+
+            def _worker():
+                ok, msg = trocar_motor_servidor(
+                    codigo,
+                    nova_str,
+                    callback_status=lambda m, c: janela.after(0, set_status, m, c) if janela.winfo_exists() else None,
+                )
+                if ok:
+                    registrar_log_atividade(
+                        DB_URL, codigo, self.logged_name,
+                        f"trocou motor de {versao_atual} para {nova_str}"
+                    )
+
+                def _pos():
+                    estado["ocupado"] = False
+                    if ok:
+                        self._atualizar_motor_no_dashboard(nova_str)
+                        self.update_ui_status(f"Motor alterado para {nova_str}!", THEME["success_text"])
+                    if janela.winfo_exists():
+                        if ok:
+                            set_status(msg, THEME["success_text"])
+                            btn_confirmar.configure(text="Concluído!")
+                            janela.after(1600, janela.destroy)
+                        else:
+                            set_status(msg, THEME["danger_text"])
+                            combo_motor.configure(state="normal")
+                            combo_versao.configure(state="normal")
+                            btn_confirmar.configure(state="normal", text="Criar Backup e Trocar Motor")
+
+                try:
+                    self.after(0, _pos)
+                except Exception:
+                    pass
+
+            threading.Thread(target=_worker, daemon=True).start()
+
+        combo_motor.configure(command=carregar_versoes)
+        combo_versao.configure(command=atualizar_analise)
+        btn_confirmar.configure(command=acao_executar_troca)
+
+        # Carrega contagem de mods no manifesto em segundo plano para enriquecer os avisos
+        def _worker_manifesto():
+            manif = obter_manifesto_conteudo(DB_URL, codigo)
+            estado["qtd_mods"] = len(manif) if isinstance(manif, dict) else 0
+            try:
+                if janela.winfo_exists():
+                    janela.after(0, atualizar_analise)
+            except Exception:
+                pass
+
+        threading.Thread(target=_worker_manifesto, daemon=True).start()
+        carregar_versoes(motor_inicial)
 
     # ==========================================
     # GERENCIADOR DE MUNDOS / TEMPORADAS (ADMIN / EDITOR)
@@ -1953,30 +2236,36 @@ class RelayLauncher(ctk.CTk):
 
         def confirmar_restaurar(item):
             if self.estado_cluster_atual == "ONLINE" or self.is_running:
-                set_status("O servidor precisa estar OFFLINE para restaurar um backup.", "red")
+                set_status("O servidor precisa estar OFFLINE para restaurar um backup.", THEME["danger_text"])
                 return
 
-            modal = ctk.CTkToplevel(janela)
-            self._aplicar_icone_janela(modal)
-            modal.title("Confirmar Restauração")
-            modal.geometry("380x210")
-            modal.attributes("-topmost", True)
+            motor_bkp = item.get("versao_motor") or ""
+            detalhe_motor = (
+                f"\nMotor salvo neste backup: {motor_bkp}\n(O motor e a lista de mods também serão restaurados.)"
+                if motor_bkp
+                else "\n(Backup legado: apenas o mapa world/ será restaurado.)"
+            )
 
-            ctk.CTkLabel(modal, text="Restaurar Backup?", font=ctk.CTkFont(size=17, weight="bold"), text_color="#cf8c00").pack(pady=(18, 8))
+            modal = ctk.CTkToplevel(janela)
+            estilizar_modal(modal, janela, "Confirmar Restauração", 420, 240, self._aplicar_icone_janela)
+
+            ctk.CTkLabel(modal, text="Restaurar Backup?", font=ui_font(17, "bold"), text_color=THEME["warning_text"]).pack(pady=(18, 8))
             ctk.CTkLabel(
                 modal,
-                text=f"Backup: {item['label']}\n\nO mundo atual (world/) será substituído\ne enviado para o Google Drive.",
+                text=f"Backup: {item['label']}{detalhe_motor}\n\nO mundo atual será substituído e sincronizado no Drive.",
                 justify="center",
-                font=ctk.CTkFont(size=12),
-            ).pack(pady=(0, 16), padx=16)
+                font=ui_font(12),
+                text_color=THEME["text_secondary"],
+                wraplength=370,
+            ).pack(pady=(0, 16), padx=18)
 
             row = ctk.CTkFrame(modal, fg_color="transparent")
-            row.pack(fill="x", padx=20)
-            ctk.CTkButton(row, text="Cancelar", fg_color="gray", command=modal.destroy).pack(side="left", expand=True, padx=5)
-            ctk.CTkButton(
-                row, text="Confirmar Restauração", fg_color="#cf8c00", hover_color="#a36e00",
+            row.pack(fill="x", padx=22)
+            criar_botao(row, text="Cancelar", variant="secondary", height=36, font_size=12, command=modal.destroy).pack(side="left", expand=True, fill="x", padx=(0, 6))
+            criar_botao(
+                row, text="Confirmar Restauração", variant="warning", height=36, font_size=12,
                 command=lambda: executar_restauracao(item, modal),
-            ).pack(side="right", expand=True, padx=5)
+            ).pack(side="right", expand=True, fill="x", padx=(6, 0))
 
         def executar_restauracao(item, modal):
             modal.destroy()
@@ -1984,20 +2273,24 @@ class RelayLauncher(ctk.CTk):
                 return
             estado["ocupado"] = True
             btn_criar.configure(state="disabled")
-            set_status(f"Restaurando backup {item['label']}...", "orange")
+            set_status(f"Restaurando backup {item['label']}...", THEME["warning_text"])
 
             def _worker():
-                ok, msg = restaurar_backup_servidor(
+                ok, msg, meta = restaurar_backup_servidor(
                     codigo,
                     item["filename"],
                     callback_status=lambda m, c: janela.after(0, set_status, m, c) if janela.winfo_exists() else None,
                 )
                 if ok:
-                    registrar_log_atividade(DB_URL, codigo, self.logged_name, f"restaurou backup ({item['label']})")
+                    motor_rest = (meta or {}).get("versao_motor") or ""
+                    sufixo = f" + motor {motor_rest}" if motor_rest else ""
+                    registrar_log_atividade(DB_URL, codigo, self.logged_name, f"restaurou backup ({item['label']}{sufixo})")
+                    if motor_rest:
+                        self.after(0, lambda v=motor_rest: self._atualizar_motor_no_dashboard(v))
                 estado["ocupado"] = False
                 if janela.winfo_exists():
                     janela.after(0, lambda: btn_criar.configure(state="normal"))
-                    janela.after(0, lambda: set_status(msg, "#2e7d32" if ok else "red"))
+                    janela.after(0, lambda: set_status(msg, THEME["success_text"] if ok else THEME["danger_text"]))
 
             threading.Thread(target=_worker, daemon=True).start()
 
@@ -2006,7 +2299,7 @@ class RelayLauncher(ctk.CTk):
                 return
             estado["ocupado"] = True
             btn_criar.configure(state="disabled", text="Criando...")
-            set_status("Compactando world/ e enviando backup...", "orange")
+            set_status("Compactando mundo e configuração do motor...", THEME["warning_text"])
 
             def _worker():
                 ok, msg = criar_backup_servidor(
@@ -2014,11 +2307,11 @@ class RelayLauncher(ctk.CTk):
                     callback_status=lambda m, c: janela.after(0, set_status, m, c) if janela.winfo_exists() else None,
                 )
                 if ok:
-                    registrar_log_atividade(DB_URL, codigo, self.logged_name, "criou backup do mundo")
+                    registrar_log_atividade(DB_URL, codigo, self.logged_name, f"criou backup do mundo ({self.versao_atual})")
                 estado["ocupado"] = False
                 if janela.winfo_exists():
                     janela.after(0, lambda: btn_criar.configure(state="normal", text="Criar Backup Agora"))
-                    janela.after(0, lambda: set_status(msg, "#2e7d32" if ok else "red"))
+                    janela.after(0, lambda: set_status(msg, THEME["success_text"] if ok else THEME["danger_text"]))
                     if ok:
                         carregar_lista()
 
@@ -2031,27 +2324,38 @@ class RelayLauncher(ctk.CTk):
                 w.destroy()
 
             if not lista:
-                ctk.CTkLabel(scroll_backups, text="Nenhum backup criado ainda.", text_color="gray").pack(pady=24)
+                ctk.CTkLabel(scroll_backups, text="Nenhum backup criado ainda.", text_color=THEME["text_muted"], font=ui_font(12)).pack(pady=24)
                 return
 
             server_online = (self.estado_cluster_atual == "ONLINE" or self.is_running)
             for item in lista:
-                card = ctk.CTkFrame(scroll_backups)
+                card = criar_card(scroll_backups, corner_radius=10, fg_color=THEME["bg_card"])
                 card.pack(fill="x", pady=4, padx=2)
                 info = ctk.CTkFrame(card, fg_color="transparent")
-                info.pack(side="left", fill="both", expand=True, padx=10, pady=8)
-                ctk.CTkLabel(info, text=item["label"], font=ctk.CTkFont(size=13, weight="bold"), anchor="w").pack(anchor="w")
-                ctk.CTkLabel(info, text=item["filename"], font=ctk.CTkFont(size=10), text_color="gray", anchor="w").pack(anchor="w")
-                ctk.CTkButton(
+                info.pack(side="left", fill="both", expand=True, padx=12, pady=8)
+
+                motor_tag = f"  ·  {item['versao_motor']}" if item.get("versao_motor") else ""
+                ctk.CTkLabel(
+                    info, text=f"{item['label']}{motor_tag}",
+                    font=ui_font(13, "bold"), text_color=THEME["text_primary"], anchor="w"
+                ).pack(anchor="w")
+                sub_parts = [item["filename"]]
+                if item.get("motivo"):
+                    sub_parts.append(item["motivo"])
+                ctk.CTkLabel(
+                    info, text="  —  ".join(sub_parts),
+                    font=ui_font(10.5), text_color=THEME["text_muted"], anchor="w", wraplength=320, justify="left"
+                ).pack(anchor="w")
+                criar_botao(
                     card,
                     text="Restaurar",
-                    width=90,
+                    variant="warning" if not server_online else "secondary",
+                    width=92,
                     height=30,
-                    fg_color="#cf8c00" if not server_online else "#52525b",
-                    hover_color="#a36e00",
+                    font_size=12,
                     state="disabled" if server_online else "normal",
                     command=lambda it=item: confirmar_restaurar(it),
-                ).pack(side="right", padx=10)
+                ).pack(side="right", padx=12)
 
         btn_criar.configure(command=acao_criar_backup)
         carregar_lista()

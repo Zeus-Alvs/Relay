@@ -140,6 +140,19 @@ class TestRelayDesktopUI(unittest.TestCase):
         self.app.update_idletasks()
         self.assertEqual(self.app.lbl_server_state.cget("text"), "Offline")
         self.assertIsNone(self.app._pulse_colors)
+        # Botão Stop deve ficar oculto quando servidor não está rodando localmente
+        self.assertEqual(self.app.btn_stop.winfo_manager(), "")
+        self.app._atualizar_visibilidade_stop(True, habilitado=True)
+        self.app.update_idletasks()
+        self.assertEqual(self.app.btn_stop.winfo_manager(), "pack")
+        self.app._atualizar_visibilidade_stop(False)
+        self.assertEqual(self.app.btn_stop.winfo_manager(), "")
+
+        # Fila enxuta: scrollbar oculta com <= 5 jogadores e visível com > 5
+        self.app._renderizar_fila_ui(["U1", "U2", "U3"])
+        self.assertEqual(self.app.scroll_fila._scrollbar.winfo_manager(), "")
+        self.app._renderizar_fila_ui(["U1", "U2", "U3", "U4", "U5", "U6"])
+        self.assertEqual(self.app.scroll_fila._scrollbar.winfo_manager(), "grid")
 
     def test_modal_configuracoes_hierarquia_botoes_admin(self):
         self.app.abrir_dashboard("SRV001", "Fabric Server", "admin", "Fabric-1.21.4")
@@ -153,6 +166,7 @@ class TestRelayDesktopUI(unittest.TestCase):
 
         self.assertIn("Console ao Vivo (Host)", textos)
         self.assertIn("Mundos (Temporadas)", textos)
+        self.assertIn("Trocar Motor / Versão", textos)
         self.assertIn("Forçar Destravamento do Lock", textos)
         self.assertIn("Forçar Upload de Configs e Mapa (Drive)", textos)
         # Upload forçado deve vir imediatamente após o destravamento de lock
@@ -166,13 +180,14 @@ class TestRelayDesktopUI(unittest.TestCase):
     def test_abertura_modais_principais_sem_erro(self):
         self.app.abrir_dashboard("SRV001", "Fabric Server", "admin", "Fabric-1.21.4")
         self.app.abrir_gerenciador_mundos()
+        self.app.abrir_modal_trocar_motor()
         self.app.abrir_console_ao_vivo()
         self.app.abrir_historico_atividades()
         self.app.abrir_gerenciador_conteudo()
         self.app.update_idletasks()
 
         toplevels = [w for w in self.app.winfo_children() if isinstance(w, launcher.ctk.CTkToplevel)]
-        self.assertGreaterEqual(len(toplevels), 4)
+        self.assertGreaterEqual(len(toplevels), 5)
         for win in toplevels:
             try:
                 win.destroy()

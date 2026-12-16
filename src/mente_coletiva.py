@@ -38,6 +38,10 @@ try:
         obter_manifesto_conteudo,
         obter_versao_servidor,
         registrar_log_atividade,
+        atualizar_versao_servidor,
+        substituir_manifesto_conteudo,
+        salvar_meta_backup,
+        obter_metas_backups,
     )
     from engine_manager import garantir_motor, garantir_eula
     from mod_manager import sincronizar_conteudo_paralelo, parse_motor_info
@@ -59,6 +63,8 @@ try:
         obter_mundo_local_marcado,
         marcar_mundo_local,
         aplicar_config_geracao_properties,
+        avaliar_risco_troca_motor,
+        converter_dimensoes_paper_para_vanilla,
     )
 except ImportError as e:
     print(f"Erro crítico de montagem (ImportError): {e}")
@@ -594,29 +600,219 @@ def _obter_rclone_conf_servidor(codigo_servidor):
     return preparar_rclone_conf(rclone_token, codigo_servidor), ""
 
 
+def _limpar_jar_local_servidor():
+    """Remove server.jar antigo da pasta de execução para forçar uso do novo motor no próximo boot."""
+    jar_path = os.path.join(SERVER_DIR, "server.jar")
+    if os.path.isfile(jar_path):
+        try:
+            os.remove(jar_path)
+            logger.info(f"server.jar antigo removido: {jar_path}")
+        except OSError as e:
+            logger.warning(f"Não foi possível remover server.jar antigo: {e}")
+
+
 def listar_backups_servidor(codigo_servidor):
     conf_path, err = _obter_rclone_conf_servidor(codigo_servidor)
     if not conf_path:
         return False, [], err
     mundo_ativo, _ = obter_mundos_servidor(DB_URL, codigo_servidor)
-    return listar_backups(RCLONE_EXE, conf_path, codigo_servidor, mundo_id=mundo_ativo)
+    ok, lista, err_list = listar_backups(RCLONE_EXE, conf_path, codigo_servidor, mundo_id=mundo_ativo)
+    if not ok:
+        return False, [], err_list
+
+    metas = obter_metas_backups(DB_URL, codigo_servidor, mundo_ativo)
+    for item in lista:
+        m = metas.get(item["filename"], {})
+        item["versao_motor"] = m.get("versao_motor", "")
+        item["motivo"] = m.get("motivo", "")
+    return True, lista, ""
 
 
-def criar_backup_servidor(codigo_servidor, callback_status=None):
+def criar_backup_servidor(codigo_servidor, callback_status=None, motivo="Backup manual"):
     conf_path, err = _obter_rclone_conf_servidor(codigo_servidor)
     if not conf_path:
         return False, err
     mundo_ativo, _ = obter_mundos_servidor(DB_URL, codigo_servidor)
-    return criar_backup_rotativo(
-        RCLONE_EXE, conf_path, codigo_servidor, LOCAL_DIR, callback_status=callback_status, mundo_id=mundo_ativo
+    versao_atual = obter_versao_servidor(DB_URL, codigo_servidor)
+    manifesto_atual = obter_manifesto_conteudo(DB_URL, codigo_servidor)
+    meta_out = {}
+
+    ok, msg = criar_backup_rotativo(
+        RCLONE_EXE,
+        conf_path,
+        codigo_servidor,
+        LOCAL_DIR,
+        callback_status=callback_status,
+        mundo_id=mundo_ativo,
+        versao_motor=versao_atual,
+        manifesto_conteudo=manifesto_atual,
+        motivo=motivo,
+        meta_out=meta_out,
     )
+    if ok and meta_out.get("filename"):
+        salvar_meta_backup(
+            DB_URL,
+            codigo_servidor,
+            mundo_ativo,
+            meta_out["filename"],
+            versao_motor=versao_atual,
+            motivo=motivo,
+        )
+    return ok, msg
 
 
 def restaurar_backup_servidor(codigo_servidor, nome_arquivo, callback_status=None):
+    """
+    Restaura o mapa do backup e, se o backup for v2 (com _relay_backup_meta.json),
+    também restaura automaticamente o motor/versão e o manifesto de mods/plugins no Firebase.
+    Retorna (ok, mensagem, meta_dict).
+    """
+    conf_path, err = _obter_rclone_conf_servidor(codigo_servidor)
+    if not conf_path:
+        return False, err, {}
+    mundo_ativo, _ = obter_mundos_servidor(DB_URL, codigo_servidor)
+    ok, msg, meta = restaurar_backup(
+        RCLONE_EXE,
+        conf_path,
+        codigo_servidor,
+        nome_arquivo,
+        LOCAL_DIR,
+        callback_status=callback_status,
+        mundo_id=mundo_ativo,
+        retornar_meta=True,
+    )
+    if not ok:
+        return False, msg, meta
+
+    detalhes = []
+    versao_salva = (meta.get("versao_motor") or "").strip()
+    if versao_salva:
+        if callback_status:
+            callback_status(f"Restaurando motor {versao_salva} no servidor...", "orange")
+        ok_v, msg_v = atualizar_versao_servidor(DB_URL, codigo_servidor, versao_salva)
+        if ok_v:
+            _limpar_jar_local_servidor()
+            detalhes.append(f"motor {versao_salva}")
+        else:
+            logger.warning(f"Mapa restaurado, mas falhou ao restaurar motor '{versao_salva}': {msg_v}")
+
+    if meta.get("schema") == 2 and "manifesto_conteudo" in meta:
+        if callback_status:
+            callback_status("Restaurando lista de mods/plugins do backup...", "orange")
+        ok_m, _ = substituir_manifesto_conteudo(
+            DB_URL, codigo_servidor, meta.get("manifesto_conteudo") or {}
+        )
+        if ok_m:
+            qtd = len(meta.get("manifesto_conteudo") or {})
+            detalhes.append(f"{qtd} item(ns) no manifesto")
+
+    if detalhes:
+        msg = f"{msg} Restaurado também: {', '.join(detalhes)}."
+    return True, msg, meta
+
+
+def trocar_motor_servidor(codigo_servidor, nova_versao, callback_status=None):
+    """
+    Troca o motor/versão de um servidor já existente com preservação máxima:
+    1. Exige servidor OFFLINE.
+    2. Baixa o estado mais recente do mundo ativo da nuvem.
+    3. Cria backup completo automático (mundo + motor atual + manifesto); aborta se falhar.
+    4. Se estiver saindo de Paper -> Vanilla/Fabric, converte DIM-1 e DIM1 para world/ e envia ao Drive.
+    5. Limpa server.jar antigo local e atualiza /servidores/{codigo}/versao no Firebase.
+    """
+    def log_ui(msg, cor="orange"):
+        logger.info(msg)
+        if callback_status:
+            callback_status(msg, cor)
+
+    nova_versao = str(nova_versao or "").strip()
+    if not codigo_servidor or not nova_versao or "-" not in nova_versao:
+        return False, "Informe um motor e versão válidos (ex: Fabric-1.21.4)."
+
+    dados_cluster = obter_dados_cluster(DB_URL, codigo_servidor)
+    status_atual = str((dados_cluster or {}).get("status", "OFFLINE")).upper()
+    if status_atual in ("ONLINE", "INICIANDO"):
+        return False, f"O servidor precisa estar OFFLINE para trocar o motor (estado atual: {status_atual})."
+
+    versao_atual = obter_versao_servidor(DB_URL, codigo_servidor) or "Desconhecido"
+    if versao_atual.strip().lower() == nova_versao.lower():
+        return False, f"O servidor já está configurado com {nova_versao}."
+
     conf_path, err = _obter_rclone_conf_servidor(codigo_servidor)
     if not conf_path:
         return False, err
+
     mundo_ativo, _ = obter_mundos_servidor(DB_URL, codigo_servidor)
-    return restaurar_backup(
-        RCLONE_EXE, conf_path, codigo_servidor, nome_arquivo, LOCAL_DIR, callback_status=callback_status, mundo_id=mundo_ativo
-    )
+    manifesto_atual = obter_manifesto_conteudo(DB_URL, codigo_servidor)
+
+    # 1. Puxa a cópia mais recente do mundo ativo do Drive antes do backup e conversão
+    log_ui(f"Sincronizando mundo ativo '{mundo_ativo}' do Google Drive...", "orange")
+    os.makedirs(SERVER_DIR, exist_ok=True)
+    limpar_pastas_mundo_local(SERVER_DIR)
+    _baixar_mundo_ativo(conf_path, codigo_servidor, mundo_ativo)
+    marcar_mundo_local(SERVER_DIR, codigo_servidor, mundo_ativo)
+
+    # 2. Backup automático completo obrigatório (quando o mundo já existe)
+    backup_criado = False
+    if os.path.isdir(LOCAL_DIR):
+        log_ui(f"Criando backup automático de segurança ({versao_atual})...", "orange")
+        motivo_bkp = f"Pré-troca ({versao_atual} → {nova_versao})"
+        meta_out = {}
+        ok_bkp, msg_bkp = criar_backup_rotativo(
+            RCLONE_EXE,
+            conf_path,
+            codigo_servidor,
+            LOCAL_DIR,
+            callback_status=callback_status,
+            mundo_id=mundo_ativo,
+            versao_motor=versao_atual,
+            manifesto_conteudo=manifesto_atual,
+            motivo=motivo_bkp,
+            meta_out=meta_out,
+        )
+        if not ok_bkp:
+            return False, f"Troca cancelada por segurança — falha no backup automático: {msg_bkp}"
+        backup_criado = True
+        if meta_out.get("filename"):
+            salvar_meta_backup(
+                DB_URL,
+                codigo_servidor,
+                mundo_ativo,
+                meta_out["filename"],
+                versao_motor=versao_atual,
+                motivo=motivo_bkp,
+            )
+
+    # 3. Conversão automática Paper -> Vanilla/Fabric (DIM-1 e DIM1 de volta para world/)
+    analise = avaliar_risco_troca_motor(versao_atual, nova_versao, len(manifesto_atual))
+    if analise.get("precisa_converter_paper") and os.path.isdir(LOCAL_DIR):
+        log_ui("Convertendo dimensões do Paper (Nether/End) para Vanilla/Fabric...", "orange")
+        ok_conv, msg_conv = converter_dimensoes_paper_para_vanilla(SERVER_DIR)
+        if not ok_conv:
+            return False, f"Falha na conversão de dimensões (backup salvo com segurança): {msg_conv}"
+
+        log_ui("Enviando mundo convertido para o Google Drive...", "orange")
+        remote_world_base = f"gdrive:Minecraft/Servidores/{codigo_servidor}/mundos/{mundo_ativo}"
+        ok_push = rclone_push(RCLONE_EXE, conf_path, LOCAL_DIR, f"{remote_world_base}/world")
+        if not ok_push:
+            return False, "Dimensões convertidas localmente, mas falhou ao enviar para o Drive (backup salvo)."
+        for pasta_extra in ("world_nether", "world_the_end"):
+            try:
+                subprocess.run(
+                    [RCLONE_EXE, "purge", f"{remote_world_base}/{pasta_extra}", "--config", conf_path],
+                    capture_output=True,
+                    text=True,
+                    **_rclone_subprocess_kwargs(),
+                )
+            except Exception:
+                pass
+
+    # 4. Limpa server.jar antigo e grava a nova versão no Firebase
+    _limpar_jar_local_servidor()
+    log_ui(f"Atualizando motor para {nova_versao} no Firebase...", "orange")
+    ok_upd, msg_upd = atualizar_versao_servidor(DB_URL, codigo_servidor, nova_versao)
+    if not ok_upd:
+        return False, msg_upd
+
+    extra = " Backup completo salvo com o motor anterior." if backup_criado else ""
+    return True, f"Motor alterado de {versao_atual} para {nova_versao} com sucesso!{extra}"

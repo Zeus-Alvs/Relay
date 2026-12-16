@@ -2,6 +2,7 @@ import hashlib
 import io
 import json
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -850,6 +851,134 @@ class TestWorldManager(unittest.TestCase):
         self.assertEqual(m["level_type"], "amplified")
         self.assertTrue(m["hardcore"])
         self.assertFalse(m["inicializado"])
+
+
+class TestTrocaMotorEBackupV2(unittest.TestCase):
+    def test_backup_v2_multi_dimensao_e_metadados_motor(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            world_dir = os.path.join(tmp, "world")
+            nether_dir = os.path.join(tmp, "world_nether", "DIM-1")
+            end_dir = os.path.join(tmp, "world_the_end", "DIM1")
+            os.makedirs(world_dir, exist_ok=True)
+            os.makedirs(nether_dir, exist_ok=True)
+            os.makedirs(end_dir, exist_ok=True)
+
+            with open(os.path.join(world_dir, "level.dat"), "wb") as f:
+                f.write(b"overworld_ok")
+            with open(os.path.join(nether_dir, "r.0.0.mca"), "wb") as f:
+                f.write(b"nether_ok")
+            with open(os.path.join(end_dir, "r.0.0.mca"), "wb") as f:
+                f.write(b"end_ok")
+
+            zip_path = os.path.join(tmp, "world_2026-12-16_20-10.zip")
+            manifesto_orig = {"sodium": {"project_id": "sodium", "nome": "Sodium"}}
+            ok, _ = backup_manager.criar_zip_mundo(
+                world_dir,
+                zip_path,
+                versao_motor="Paper-1.21.4",
+                mundo_id="temporada_1",
+                manifesto_conteudo=manifesto_orig,
+                motivo="Pré-troca (Paper-1.21.4 → Fabric-1.21.4)",
+            )
+            self.assertTrue(ok)
+
+            # Simula deleção/alteração local
+            shutil.rmtree(os.path.join(tmp, "world_nether"))
+            shutil.rmtree(os.path.join(tmp, "world_the_end"))
+            with open(os.path.join(world_dir, "level.dat"), "wb") as f:
+                f.write(b"alterado")
+
+            ok_ext, msg_ext, meta = backup_manager.extrair_backup_completo(zip_path, world_dir)
+            self.assertTrue(ok_ext, msg_ext)
+            self.assertEqual(meta["schema"], 2)
+            self.assertEqual(meta["versao_motor"], "Paper-1.21.4")
+            self.assertEqual(meta["manifesto_conteudo"], manifesto_orig)
+            self.assertEqual(sorted(meta["pastas_restauradas"]), ["world", "world_nether", "world_the_end"])
+            with open(os.path.join(nether_dir, "r.0.0.mca"), "rb") as f:
+                self.assertEqual(f.read(), b"nether_ok")
+            with open(os.path.join(end_dir, "r.0.0.mca"), "rb") as f:
+                self.assertEqual(f.read(), b"end_ok")
+
+    def test_backup_v1_legado_retrocompativel(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            world_dir = os.path.join(tmp, "world")
+            os.makedirs(world_dir, exist_ok=True)
+            zip_v1 = os.path.join(tmp, "world_2026-01-01_10-00.zip")
+            with zipfile.ZipFile(zip_v1, "w") as zf:
+                zf.writestr("level.dat", b"legado_v1")
+
+            ok, msg, meta = backup_manager.extrair_backup_completo(zip_v1, world_dir)
+            self.assertTrue(ok, msg)
+            self.assertEqual(meta.get("versao_motor", ""), "")
+            with open(os.path.join(world_dir, "level.dat"), "rb") as f:
+                self.assertEqual(f.read(), b"legado_v1")
+
+    def test_converter_dimensoes_paper_para_vanilla(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            os.makedirs(os.path.join(tmp, "world"), exist_ok=True)
+            os.makedirs(os.path.join(tmp, "world_nether", "DIM-1", "region"), exist_ok=True)
+            os.makedirs(os.path.join(tmp, "world_the_end", "DIM1", "region"), exist_ok=True)
+            with open(os.path.join(tmp, "world_nether", "DIM-1", "region", "n.mca"), "wb") as f:
+                f.write(b"nether_chunk")
+            with open(os.path.join(tmp, "world_the_end", "DIM1", "region", "e.mca"), "wb") as f:
+                f.write(b"end_chunk")
+
+            ok, msg = world_manager.converter_dimensoes_paper_para_vanilla(tmp)
+            self.assertTrue(ok, msg)
+            self.assertFalse(os.path.exists(os.path.join(tmp, "world_nether")))
+            self.assertFalse(os.path.exists(os.path.join(tmp, "world_the_end")))
+            self.assertTrue(os.path.isfile(os.path.join(tmp, "world", "DIM-1", "region", "n.mca")))
+            self.assertTrue(os.path.isfile(os.path.join(tmp, "world", "DIM1", "region", "e.mca")))
+
+    def test_avaliar_risco_troca_motor_cenarios(self):
+        r_vf = world_manager.avaliar_risco_troca_motor("Vanilla-1.21.4", "Fabric-1.21.4")
+        self.assertEqual(r_vf["nivel"], "seguro")
+        self.assertFalse(r_vf["precisa_converter_paper"])
+
+        r_fv = world_manager.avaliar_risco_troca_motor("Fabric-1.21.4", "Vanilla-1.21.4", qtd_mods_manifesto=4)
+        self.assertEqual(r_fv["nivel"], "aviso")
+        texto_fv = " ".join(r_fv["avisos"]).lower()
+        self.assertIn("perda potencial", texto_fv)
+        self.assertIn("5 backups", texto_fv)
+
+        r_pf = world_manager.avaliar_risco_troca_motor("Paper-1.21.4", "Fabric-1.21.4")
+        self.assertEqual(r_pf["nivel"], "aviso")
+        self.assertTrue(r_pf["precisa_converter_paper"])
+
+        r_down = world_manager.avaliar_risco_troca_motor("Fabric-1.21.4", "Fabric-1.21.1")
+        self.assertEqual(r_down["nivel"], "perigo")
+
+        r_same = world_manager.avaliar_risco_troca_motor("Fabric-1.21.4", "Fabric-1.21.4")
+        self.assertEqual(r_same["nivel"], "mesmo")
+
+    def test_trocar_motor_bloqueia_online_e_restaurar_restaura_motor_e_manifesto(self):
+        import mente_coletiva
+
+        with patch.object(mente_coletiva, "obter_dados_cluster", return_value={"status": "ONLINE"}):
+            ok, msg = mente_coletiva.trocar_motor_servidor("SRV1", "Fabric-1.21.4")
+            self.assertFalse(ok)
+            self.assertIn("OFFLINE", msg)
+
+        meta_simulada = {
+            "schema": 2,
+            "versao_motor": "Fabric-1.21.4",
+            "manifesto_conteudo": {"sodium": {"project_id": "sodium"}},
+        }
+        with (
+            patch.object(mente_coletiva, "_obter_rclone_conf_servidor", return_value=("rclone.conf", "")),
+            patch.object(mente_coletiva, "obter_mundos_servidor", return_value=("temporada_1", {})),
+            patch.object(mente_coletiva, "restaurar_backup", return_value=(True, "Backup restaurado.", meta_simulada)),
+            patch.object(mente_coletiva, "atualizar_versao_servidor", return_value=(True, "ok")) as mock_upd_ver,
+            patch.object(mente_coletiva, "substituir_manifesto_conteudo", return_value=(True, "ok")) as mock_upd_man,
+            patch.object(mente_coletiva, "_limpar_jar_local_servidor") as mock_clean_jar,
+        ):
+            ok_r, msg_r, meta_r = mente_coletiva.restaurar_backup_servidor("SRV1", "world_2026-12-16_20-10.zip")
+            self.assertTrue(ok_r)
+            self.assertEqual(meta_r["versao_motor"], "Fabric-1.21.4")
+            mock_upd_ver.assert_called_once()
+            mock_upd_man.assert_called_once()
+            mock_clean_jar.assert_called_once()
+            self.assertIn("motor Fabric-1.21.4", msg_r)
 
 
 if __name__ == "__main__":

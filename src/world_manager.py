@@ -312,3 +312,166 @@ def aplicar_config_geracao_properties(server_dir: str, mundo_cfg: Dict) -> str:
 
     logger.info(f"Configurações de geração aplicadas em {caminho}: {atualizacoes}")
     return caminho
+
+
+def _parse_motor_e_versao(motor_versao: str) -> Tuple[str, str]:
+    texto = str(motor_versao or "").strip()
+    if "-" in texto:
+        m, v = texto.split("-", 1)
+        return m.strip().lower(), v.strip()
+    return texto.lower(), ""
+
+
+def _parse_mc_version_tuple(ver: str) -> Tuple[int, ...]:
+    nums = [int(p) for p in re.findall(r"\d+", str(ver or ""))]
+    return tuple(nums)
+
+
+def _eh_motor_paper_like(motor: str) -> bool:
+    return (motor or "").strip().lower() in ("paper", "spigot", "purpur", "bukkit", "folia")
+
+
+def avaliar_risco_troca_motor(
+    versao_atual: str,
+    versao_nova: str,
+    qtd_mods_manifesto: int = 0,
+    max_backups: int = 5,
+) -> Dict:
+    """
+    Avalia compatibilidade e riscos da troca de motor/versão.
+    Retorna dict com:
+      - nivel: "mesmo" | "seguro" | "aviso" | "perigo"
+      - precisa_converter_paper: bool (Paper -> Vanilla/Fabric)
+      - avisos: List[str]
+      - resumo: str
+    """
+    m_atual, v_atual = _parse_motor_e_versao(versao_atual)
+    m_novo, v_novo = _parse_motor_e_versao(versao_nova)
+
+    if m_atual == m_novo and v_atual == v_novo:
+        return {
+            "nivel": "mesmo",
+            "precisa_converter_paper": False,
+            "avisos": ["O servidor já está usando exatamente este motor e versão."],
+            "resumo": "Nenhuma alteração necessária.",
+        }
+
+    avisos = []
+    nivel = "seguro"
+    precisa_converter_paper = False
+
+    paper_atual = _eh_motor_paper_like(m_atual)
+    paper_novo = _eh_motor_paper_like(m_novo)
+
+    # 1. Análise de mudança de motor
+    if m_atual == "fabric" and m_novo in ("vanilla", "paper"):
+        nivel = "aviso"
+        extra_mods = f" ({qtd_mods_manifesto} item(ns) no manifesto)" if qtd_mods_manifesto > 0 else ""
+        avisos.append(
+            f"Atenção (perda potencial de conteúdo): saindo do Fabric para {m_novo.capitalize()}{extra_mods}, "
+            "blocos, itens, biomas ou entidades adicionados por mods podem desaparecer ao abrir o mundo."
+        )
+        avisos.append(
+            f"Proteção automática: um backup completo (mundo + motor {versao_atual} + lista de mods) "
+            f"será criado agora e ficará salvo na janela de Backups (até os {max_backups} backups mais "
+            "recentes deste mundo) caso você se arrependa e queira restaurar tudo exatamente como estava."
+        )
+    elif paper_atual and not paper_novo:
+        precisa_converter_paper = True
+        nivel = "aviso"
+        avisos.append(
+            f"Conversão automática de dimensões: o Relay moverá world_nether/DIM-1 e world_the_end/DIM1 "
+            f"de volta para dentro de world/ para preservar o Nether e o The End no {m_novo.capitalize()}."
+        )
+        if qtd_mods_manifesto > 0:
+            avisos.append(
+                f"Plugins Paper no manifesto ({qtd_mods_manifesto} item(ns)) não serão carregados no {m_novo.capitalize()}."
+            )
+        avisos.append(
+            f"Um backup completo automático (incluindo o motor {versao_atual}) será salvo antes da conversão "
+            f"(disponível por até os {max_backups} backups mais recentes deste mundo)."
+        )
+    elif not paper_atual and paper_novo:
+        avisos.append(
+            "O Paper separará automaticamente o Nether e o The End em world_nether/ e world_the_end/ na primeira inicialização, sem perda de progresso."
+        )
+        avisos.append(
+            f"Backup completo automático (com motor {versao_atual}) será criado antes da troca."
+        )
+    elif m_atual == "vanilla" and m_novo == "fabric":
+        avisos.append(
+            "Migração 100% compatível: Vanilla e Fabric usam exatamente a mesma estrutura de pastas do mundo (Nether e The End preservados)."
+        )
+        avisos.append(
+            f"Backup completo automático (com motor {versao_atual}) será criado antes da troca por segurança."
+        )
+
+    # 2. Análise de mudança de versão do Minecraft
+    t_atual = _parse_mc_version_tuple(v_atual)
+    t_novo = _parse_mc_version_tuple(v_novo)
+    if t_atual and t_novo and t_atual != t_novo:
+        if t_novo < t_atual:
+            nivel = "perigo"
+            avisos.insert(
+                0,
+                f"ALERTA CRÍTICO (Downgrade {v_atual} → {v_novo}): voltar para uma versão anterior do Minecraft "
+                "pode corromper chunks, inventários e entidades! Só prossiga se tiver certeza — o backup automático "
+                f"permitirá reverter para {versao_atual} (enquanto estiver entre os {max_backups} backups mais recentes)."
+            )
+        else:
+            if nivel == "seguro":
+                nivel = "aviso"
+            avisos.append(
+                f"Upgrade de versão ({v_atual} → {v_novo}): o Minecraft atualizará os chunks automaticamente "
+                "na primeira inicialização. Se algum mod não for compatível, atualize os mods ou restaure o backup."
+            )
+
+    resumos = {
+        "seguro": "Troca segura e compatível.",
+        "aviso": "Troca possível com avisos importantes (backup automático garantido).",
+        "perigo": "Troca com risco alto (downgrade de versão — backup automático obrigatório).",
+    }
+    return {
+        "nivel": nivel,
+        "precisa_converter_paper": precisa_converter_paper,
+        "avisos": avisos,
+        "resumo": resumos.get(nivel, ""),
+    }
+
+
+def converter_dimensoes_paper_para_vanilla(server_dir: str) -> Tuple[bool, str]:
+    """
+    Converte a estrutura de dimensões do Paper (world_nether/DIM-1 e world_the_end/DIM1)
+    de volta para o formato Vanilla/Fabric (world/DIM-1 e world/DIM1) preservando todo o conteúdo.
+    """
+    world_dir = os.path.join(server_dir, "world")
+    if not os.path.isdir(world_dir):
+        return True, "Pasta world/ não encontrada localmente; nenhuma conversão necessária."
+
+    mapeamento = (
+        ("world_nether", "DIM-1"),
+        ("world_the_end", "DIM1"),
+    )
+    convertidas = []
+    try:
+        for pasta_paper, sub_dim in mapeamento:
+            caminho_paper = os.path.join(server_dir, pasta_paper)
+            origem_dim = os.path.join(caminho_paper, sub_dim)
+            if os.path.isdir(origem_dim):
+                destino_dim = os.path.join(world_dir, sub_dim)
+                if os.path.exists(destino_dim):
+                    shutil.rmtree(destino_dim)
+                shutil.copytree(origem_dim, destino_dim)
+                shutil.rmtree(caminho_paper, ignore_errors=True)
+                convertidas.append(f"{pasta_paper}/{sub_dim} -> world/{sub_dim}")
+                logger.info(f"Dimensão convertida com segurança: {pasta_paper}/{sub_dim} -> world/{sub_dim}")
+            elif os.path.isdir(caminho_paper):
+                # Pasta vazia/residual sem DIM; remove para não poluir Vanilla/Fabric
+                shutil.rmtree(caminho_paper, ignore_errors=True)
+
+        if convertidas:
+            return True, f"Dimensões convertidas: {', '.join(convertidas)}."
+        return True, "Nenhuma dimensão separada do Paper encontrada para converter."
+    except Exception as e:
+        logger.error(f"Erro ao converter dimensões Paper -> Vanilla/Fabric: {e}")
+        return False, f"Erro ao converter dimensões do Paper: {e}"

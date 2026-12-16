@@ -629,3 +629,100 @@ def obter_logs_atividade(db_url, codigo_servidor):
     except Exception as e:
         logger.error(f"Erro ao obter logs de atividade: {e}")
         return False, []
+
+
+def atualizar_versao_servidor(db_url, codigo_servidor, nova_versao):
+    """Atualiza o campo /servidores/{codigo}/versao (formato '{Motor}-{Versao}') no Firebase."""
+    nova_versao = str(nova_versao or "").strip()
+    if not codigo_servidor or not nova_versao:
+        return False, "Código do servidor ou versão inválidos."
+    try:
+        resp = rtdb_request(
+            "PUT",
+            f"/servidores/{codigo_servidor}/versao.json",
+            db_url=db_url,
+            json=nova_versao,
+            timeout=8.0,
+        )
+        if resp.status_code == 200:
+            return True, f"Motor atualizado para {nova_versao}."
+        return False, f"Erro do Firebase ({resp.status_code}): {resp.text}"
+    except Exception as e:
+        logger.error(f"Erro ao atualizar versão do servidor: {e}")
+        return False, "Erro de rede ao atualizar o motor do servidor."
+
+
+def substituir_manifesto_conteudo(db_url, codigo_servidor, manifesto):
+    """Substitui integralmente /servidores/{codigo}/manifesto_conteudo (usado na restauração de backup)."""
+    if not codigo_servidor:
+        return False, "Código do servidor inválido."
+    payload = manifesto if isinstance(manifesto, dict) else {}
+    try:
+        resp = rtdb_request(
+            "PUT",
+            f"/servidores/{codigo_servidor}/manifesto_conteudo.json",
+            db_url=db_url,
+            json=payload,
+            timeout=10.0,
+        )
+        if resp.status_code == 200:
+            return True, "Manifesto de conteúdo restaurado."
+        return False, f"Erro do Firebase ({resp.status_code}): {resp.text}"
+    except Exception as e:
+        logger.error(f"Erro ao substituir manifesto de conteúdo: {e}")
+        return False, "Erro de rede ao restaurar manifesto."
+
+
+def _chave_firebase_backup(filename):
+    return str(filename or "").replace(".", "_").replace("/", "_")
+
+
+def salvar_meta_backup(db_url, codigo_servidor, mundo_id, filename, versao_motor="", motivo=""):
+    """Salva metadados leves (motor e motivo) de um backup no Firebase para exibição na UI."""
+    if not codigo_servidor or not filename:
+        return False
+    chave = _chave_firebase_backup(filename)
+    mundo_key = mundo_id or "temporada_1"
+    payload = {
+        "filename": filename,
+        "versao_motor": str(versao_motor or "").strip(),
+        "motivo": str(motivo or "Backup manual").strip(),
+        "timestamp": int(time.time()),
+    }
+    try:
+        resp = rtdb_request(
+            "PUT",
+            f"/servidores/{codigo_servidor}/backups_meta/{mundo_key}/{chave}.json",
+            db_url=db_url,
+            json=payload,
+            timeout=5.0,
+        )
+        return resp.status_code == 200
+    except Exception as e:
+        logger.warning(f"Falha ao salvar metadados do backup {filename}: {e}")
+        return False
+
+
+def obter_metas_backups(db_url, codigo_servidor, mundo_id):
+    """Retorna dict {filename: {versao_motor, motivo, timestamp}} salvo no Firebase."""
+    if not codigo_servidor:
+        return {}
+    mundo_key = mundo_id or "temporada_1"
+    try:
+        resp = rtdb_request(
+            "GET",
+            f"/servidores/{codigo_servidor}/backups_meta/{mundo_key}.json",
+            db_url=db_url,
+            timeout=5.0,
+        )
+        dados = resp.json()
+        if not isinstance(dados, dict):
+            return {}
+        resultado = {}
+        for _, item in dados.items():
+            if isinstance(item, dict) and item.get("filename"):
+                resultado[item["filename"]] = item
+        return resultado
+    except Exception as e:
+        logger.warning(f"Falha ao ler metadados de backups: {e}")
+        return {}

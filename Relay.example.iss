@@ -13,6 +13,8 @@ ArchitecturesInstallIn64BitMode=x64
 ; Ícones da instalação (caminhos relativos)
 SetupIconFile=.\src\relay_ico.ico
 UninstallDisplayIcon={app}\relay_ico.ico
+AlwaysRestart=no
+RestartIfNeededByRun=no
 
 [Dirs]
 ; Garante que as pastas vitais são criadas mesmo que estejam vazias
@@ -40,6 +42,6 @@ Name: "{group}\Relay"; Filename: "{app}\Relay.exe"; IconFilename: "{app}\relay_i
 
 [Run]
 ; Instala o Tailscale de forma silenciosa
-Filename: "{app}\dependencias\Tailscale-Setup.exe"; Parameters: "/quiet"; StatusMsg: "Configurando rede Mesh P2P..."; Flags: waituntilterminated
+Filename: "{app}\dependencias\Tailscale-Setup.exe"; Parameters: "/quiet /norestart"; StatusMsg: "Configurando rede Mesh P2P..."; Flags: waituntilterminated
 ; Abre o Relay ao final da instalação
 Filename: "{app}\Relay.exe"; Description: "Abrir o Relay"; Flags: nowait postinstall skipifsilent

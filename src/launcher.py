@@ -415,13 +415,13 @@ class RelayLauncher(ctk.CTk):
         qtd = len(fila)
         self.lbl_fila_titulo.configure(text=f"Fila de Espera ({qtd})")
 
-        # Altura enxuta (~50% do anterior): cresce até ~5 usuários e só exibe scrollbar quando excede 5
+        # Altura enxuta com respiro: cresce até ~5 usuários e só exibe scrollbar quando excede 5
         if qtd == 0:
-            altura_fila = 34
+            altura_fila = 42
         elif qtd <= 5:
-            altura_fila = max(36, qtd * 22 + 8)
+            altura_fila = max(44, qtd * 24 + 10)
         else:
-            altura_fila = 112
+            altura_fila = 124
 
         try:
             self.scroll_fila.configure(height=altura_fila)
@@ -1406,14 +1406,14 @@ class RelayLauncher(ctk.CTk):
         )
         self.lbl_fila_titulo.pack(anchor="w", padx=12, pady=(7, 3))
         self.scroll_fila = ctk.CTkScrollableFrame(
-            frame_fila_box, height=34, fg_color=THEME["bg_inner"],
+            frame_fila_box, height=42, fg_color=THEME["bg_inner"],
             corner_radius=8, border_width=1, border_color=THEME["border_subtle"],
             scrollbar_button_color=THEME["border_subtle"],
             scrollbar_button_hover_color=THEME["border_strong"],
         )
         self.scroll_fila.pack(fill="x", padx=8, pady=(0, 8))
         try:
-            self.scroll_fila._parent_canvas.configure(height=34)
+            self.scroll_fila._parent_canvas.configure(height=42)
             self.scroll_fila._scrollbar.grid_remove()
         except Exception:
             pass
